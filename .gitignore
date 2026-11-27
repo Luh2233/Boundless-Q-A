@@ -3,3 +3,8 @@ dist/
 server/data/
 *.log
 .DS_Store
+
+# Local acceptance artifacts
+/验收报告*
+/验收截图*
+/验收状态*
