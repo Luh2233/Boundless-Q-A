@@ -4,6 +4,7 @@ import { CanvasStage } from './canvas/CanvasStage'
 import { SelectionToolbar } from './ui/SelectionToolbar'
 import { TopBar } from './ui/TopBar'
 import { KnowledgeLibrary } from './knowledge/KnowledgeLibrary'
+import { startKnowledgeSync } from './knowledge/library'
 import { QuestionComposer } from './ui/QuestionComposer'
 import { SettingsDialog } from './ui/SettingsDialog'
 import { Controls, HelpOverlay, Toast } from './ui/Controls'
@@ -114,6 +115,7 @@ export default function App() {
   const loading = useStore(s => s.loading)
   const loadMsg = useStore(s => s.loadMsg)
   useGlobalSelection()
+  useEffect(startKnowledgeSync, [])
   const [dropActive, setDropActive] = useState(false)
   const conversationId = useStore(s => s.conversationId)
   useEffect(() => {

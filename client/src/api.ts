@@ -163,9 +163,10 @@ export const streamFollowup = (payload: FollowupPayload, cbs: StreamCbs, signal?
   readSSE('/api/followup', payload, cbs, undefined, signal)
 
 export type { FollowUp }
-export async function summarizeKnowledge(node: { question: string; excerpt: string; content: string; followups: FollowUp[]; parentTitle?: string; parentContent?: string; rewriteQuestion: boolean; questionOnly: boolean; automatic?: boolean; expectedMode?: ModelMode }) {
+export async function summarizeKnowledge(node: { question: string; excerpt: string; content: string; followups: FollowUp[]; parentTitle?: string; parentContent?: string; rewriteQuestion: boolean; questionOnly: boolean; automatic?: boolean; expectedMode?: ModelMode; purpose?: 'mindmap' }, signal?: AbortSignal) {
   const res = await fetch('/api/knowledge/summarize', {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       question: node.question.slice(0, 2000),
@@ -176,6 +177,7 @@ export async function summarizeKnowledge(node: { question: string; excerpt: stri
       questionOnly: node.questionOnly,
       automatic: node.automatic,
       expectedMode: node.expectedMode,
+      purpose: node.purpose,
       content: node.content.slice(0, 14000),
       followups: node.followups.slice(-8).map(({ q, a }) => ({ q: q.slice(0, 500), a: a.slice(0, 1500) })),
     }),

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
-import { useStore } from '../store'
-import type { Card, FollowUp } from '../types'
-import { getConfig, summarizeKnowledge, type ModelMode } from '../api'
+import { readConversationSnapshot, useStore } from '../store'
+import { getConfig, summarizeKnowledge } from '../api'
+import type { Card, FollowUp, Mark } from '../types'
 
 export interface KnowledgeNode {
   id: string
@@ -13,214 +13,301 @@ export interface KnowledgeNode {
   excerpt: string
   content: string
   followups: FollowUp[]
-  source: string
-  markId: string | null
-  ownerCardId: string | null
   points: string
+  editedPoints?: boolean
 }
 
-interface Topic {
+export interface KnowledgeMap {
   id: string
   title: string
-  docId: string | null
-  conversationId: string
   nodes: KnowledgeNode[]
+  focusId?: string
 }
 
-const storageKey = 'wujie-wenda:knowledge'
-const readTopics = (): Topic[] => {
-  try { return JSON.parse(localStorage.getItem(storageKey) || '[]') } catch { return [] }
+interface LegacyTopic {
+  id: string
+  title: string
+  docId?: string | null
+  conversationId?: string
+  nodes: (KnowledgeNode & { ownerCardId?: string | null; source?: string })[]
+}
+
+const storageKey = 'wujie-wenda:knowledge-maps'
+const legacyKey = 'wujie-wenda:knowledge'
+const mapId = (docId: string | null | undefined, conversationId: string) =>
+  docId ? 'pdf:' + docId : 'chat:' + conversationId
+
+function readMaps(): KnowledgeMap[] {
+  try {
+    const stored = localStorage.getItem(storageKey)
+    if (stored) return JSON.parse(stored)
+    const topics: LegacyTopic[] = JSON.parse(localStorage.getItem(legacyKey) || '[]')
+    const groups = new Map<string, { title: string; nodes: Map<string, KnowledgeNode> }>()
+    for (const topic of topics) {
+      if (!topic.nodes?.length) continue
+      const id = mapId(topic.docId, topic.conversationId || 'legacy:' + topic.id)
+      const title = topic.docId ? topic.nodes.find(node => node.source?.includes(' · 第 '))?.source?.split(' · 第 ')[0] : undefined
+      const group = groups.get(id) ?? { title: title || topic.title, nodes: new Map() }
+      for (const node of topic.nodes) {
+        const newer = group.nodes.get(node.id)
+        const points = newer?.points || node.points
+        group.nodes.set(node.id, {
+          ...node, ...newer, points, editedPoints: !!points,
+          parentTitle: newer?.parentTitle || node.parentTitle || node.source?.match(/^卡片「(.+)」$/)?.[1],
+          parentId: newer?.parentId ?? node.parentId ?? node.ownerCardId ?? null,
+          reviewQuestion: newer?.reviewQuestion || node.reviewQuestion,
+        })
+      }
+      groups.set(id, group)
+    }
+    return Array.from(groups, ([id, value]) => ({ id, title: value.title, nodes: [...value.nodes.values()] }))
+  } catch { return [] }
 }
 
 interface Library {
-  topics: Topic[]
+  maps: KnowledgeMap[]
   open: boolean
   current: string | null
-  saveError: string | null
+  saveError: string
   setOpen: (open: boolean) => void
-  select: (id: string | null) => void
-  collect: (cardId: string, branch: boolean) => void
-  update: (id: string, change: (topic: Topic) => Topic) => boolean
+  select: (id: string) => void
+  importConversation: (focusId: string) => void
+  update: (id: string, change: (map: KnowledgeMap) => KnowledgeMap) => boolean
   remove: (id: string) => void
 }
 
-function save(topics: Topic[]) {
+function save(maps: KnowledgeMap[]) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(topics))
-    useLibrary.setState({ topics, saveError: null })
+    localStorage.setItem(storageKey, JSON.stringify(maps))
+    useLibrary.setState({ maps, saveError: '' })
     return true
   } catch {
-    const message = '知识库保存失败，请检查浏览器存储空间。'
+    const message = '导图保存失败，请检查浏览器存储空间。'
     if (useLibrary.getState().open) useLibrary.setState({ saveError: message })
     else useStore.getState().setToast(message, 'error')
     return false
   }
 }
 
+function sameMaterial(previous: KnowledgeNode, current: KnowledgeNode) {
+  return previous.question === current.question && previous.excerpt === current.excerpt &&
+    previous.content === current.content && previous.followups.length === current.followups.length &&
+    previous.followups.every(({ q, a }, index) => q === current.followups[index].q && a === current.followups[index].a)
+}
+
+function readNodes(cards: Card[], marks: ReadonlyMap<string, Mark>, previous: KnowledgeNode[]) {
+  const existing = new Map(previous.map(node => [node.id, node]))
+  const byId = new Map(cards.map(card => [card.id, card]))
+  return cards.filter(card => card.status === 'done').map(card => {
+    const old = existing.get(card.id)
+    const mark = card.sourceMarkId ? marks.get(card.sourceMarkId) : undefined
+    const parent = card.parentId ? byId.get(card.parentId) : undefined
+    const sameParent = old?.parentId === card.parentId
+    const node: KnowledgeNode = {
+      id: card.id, parentId: card.parentId,
+      question: card.question || (card.sourceMarkId ? '这段文字是什么意思？' : card.sourceText) || card.title,
+      excerpt: mark?.text ?? (card.sourceMarkId ? card.sourceText : ''),
+      parentTitle: parent?.title ?? (sameParent ? old?.parentTitle : undefined),
+      parentContent: parent?.content.slice(0, 4500) ?? (sameParent ? old?.parentContent : undefined),
+      content: card.content,
+      followups: card.followups.filter(entry => !entry.pending).map(({ q, a }) => ({ q, a })),
+      points: '',
+    }
+    if (old) {
+      const unchanged = sameMaterial(old, node)
+      if (unchanged && sameParent && old.parentTitle === node.parentTitle && old.parentContent === node.parentContent) return old
+      if (unchanged || old.editedPoints) {
+        node.points = old.points
+        node.editedPoints = old.editedPoints
+      }
+      if (old.question === node.question && old.excerpt === node.excerpt) node.reviewQuestion = old.reviewQuestion
+    }
+    return node
+  })
+}
+
+function syncMap(map: KnowledgeMap, cards: Card[], marks: ReadonlyMap<string, Mark>) {
+  const next = new Map(readNodes(cards, marks, map.nodes).map(node => [node.id, node]))
+  // Closing a window on the canvas leaves its saved review material in the library.
+  const nodes = map.nodes.map(node => {
+    const updated = next.get(node.id)
+    next.delete(node.id)
+    return updated ?? node
+  }).concat([...next.values()])
+  return nodes.length === map.nodes.length && nodes.every((node, index) => node === map.nodes[index])
+    ? map : { ...map, nodes }
+}
+
+export function activeKnowledgeMapId() {
+  const { doc, conversationId } = useStore.getState()
+  return mapId(doc?.id, conversationId)
+}
+
 export const useLibrary = create<Library>((set, get) => ({
-  topics: readTopics(),
+  maps: readMaps(),
   open: false,
   current: null,
-  saveError: null,
-  setOpen: open => set({ open }),
-  select: current => set({ current }),
-  collect: (cardId, branch) => {
+  saveError: '',
+  setOpen: open => {
+    const { current, maps } = get()
+    const selected = open ? current ?? maps[0]?.id ?? null : current
+    set({ open, current: selected })
+    if (open && selected) void summarizeMap(selected, { automatic: true })
+  },
+  select: current => {
+    set({ current })
+    void summarizeMap(current, { automatic: true })
+  },
+  importConversation: focusId => {
     const state = useStore.getState()
-    const root = state.cards[cardId]
-    if (root?.status !== 'done') return
-    const children = new Map<string, Card[]>()
-    for (const card of Object.values(state.cards)) {
-      if (!card.parentId) continue
-      const siblings = children.get(card.parentId) ?? []
-      siblings.push(card)
-      children.set(card.parentId, siblings)
-    }
-    const cards = [root]
-    const seen = new Set([root.id])
-    if (branch) for (const card of cards) {
-      for (const child of children.get(card.id) ?? []) {
-        if (seen.has(child.id)) continue
-        seen.add(child.id)
-        cards.push(child)
-      }
-    }
-    if (cards.some(card => card.status === 'streaming' || card.status === 'loading' || card.followups.some(entry => entry.pending))) {
-      state.setToast('请等讲解和追问生成完毕后再收藏。')
+    const card = state.cards[focusId]
+    if (card?.status !== 'done') return
+    const cards = Object.values(state.cards)
+    if (cards.some(item => item.status === 'streaming' || item.status === 'loading' || item.followups.some(entry => entry.pending))) {
+      state.setToast('请等当前对话的讲解和追问完成后再更新导图。')
       return
     }
-    const nodes = cards.map(card => {
-      const mark = card.sourceMarkId ? state.marks[card.sourceMarkId] : undefined
-      const pages = mark?.pages?.map(page => page.page).join('、')
-      const parent = card.parentId ? state.cards[card.parentId] : undefined
-      return {
-        id: card.id,
-        parentId: card.id === root.id ? null : card.parentId,
-        question: card.question || (!mark ? card.sourceText : '这段文字是什么意思？') || card.title,
-        parentTitle: parent?.title,
-        parentContent: parent?.content.slice(0, 4500),
-        excerpt: mark?.text ?? '',
-        content: card.content,
-        followups: card.followups.map(({ q, a }) => ({ q, a })),
-        source: pages ? `${state.doc?.title ?? 'PDF'} · 第 ${pages} 页`
-          : parent ? `卡片「${parent.title}」` : state.doc?.title ?? '问答画布',
-        markId: mark?.id ?? null,
-        ownerCardId: mark?.ownerCardId ?? null,
-        points: '',
-      }
-    })
-    const topic = { id: crypto.randomUUID(), title: nodes[0].question || root.title || root.sourceText, docId: state.doc?.id ?? null, conversationId: state.conversationId, nodes }
-    if (!save([topic, ...get().topics])) return
-    set({ open: true, current: topic.id })
-    void generateTopic(topic, { automatic: true, expectedMode: 'api' }, cards.filter(card => card.status === 'done').map(card => card.id))
+    const id = activeKnowledgeMapId()
+    const previous = get().maps.find(map => map.id === id)
+    const nodes = readNodes(cards, new Map(Object.entries(state.marks)), previous?.nodes ?? [])
+    const title = state.doc?.title || state.conversations.find(item => item.id === state.conversationId)?.title ||
+      nodes.find(node => !node.parentId)?.question || card.title
+    if (!save([{ id, title, nodes, focusId }, ...get().maps.filter(map => map.id !== id)])) return
+    set({ open: true, current: id })
+    void summarizeMap(id, { replace: true })
   },
   update: (id, change) => {
-    const topics = get().topics
-    return topics.some(topic => topic.id === id) && save(topics.map(topic => topic.id === id ? change(topic) : topic))
+    const maps = get().maps
+    return maps.some(map => map.id === id) && save(maps.map(map => map.id === id ? change(map) : map))
   },
   remove: id => {
-    if (save(get().topics.filter(topic => topic.id !== id))) set({ current: null })
+    const maps = get().maps.filter(map => map.id !== id)
+    if (save(maps)) set({ current: maps[0]?.id ?? null })
   },
 }))
 
-interface Generation {
-  queued: string[]
-  pending: Record<string, 'question' | 'points'>
-  errors: Record<string, string>
-}
-export const useGeneration = create<Generation>(() => ({ queued: [], pending: {}, errors: {} }))
-
-interface GenerationRequest { automatic?: boolean; expectedMode?: ModelMode }
-
-export async function generateTopic(topic: Topic, request: GenerationRequest, ids?: string[]) {
-  const eligible = ids && new Set(ids)
-  const state = useGeneration.getState()
-  const nodes = topic.nodes.filter(node => {
-    const key = generationKey(topic.id, node.id)
-    return (!eligible || eligible.has(node.id)) && node.content.trim() && !node.points.trim() &&
-      !state.queued.includes(key) && !state.pending[key]
+export function startKnowledgeSync() {
+  const { maps } = useLibrary.getState()
+  const restored = maps.map(map => {
+    if (!map.id.startsWith('chat:')) return map
+    const snapshot = readConversationSnapshot(map.id.slice('chat:'.length))
+    if (!snapshot) return map
+    return syncMap(map, snapshot.cards, new Map(snapshot.marks.map(mark => [mark.id, mark])))
   })
-  const keys = new Set(nodes.map(node => generationKey(topic.id, node.id)))
-  useGeneration.setState(state => ({ queued: [...state.queued, ...keys] }))
-  try {
-    if (request.automatic && (await getConfig().catch(() => null))?.mode !== 'api') return
-    for (const node of nodes) {
-      const current = useLibrary.getState().topics.find(item => item.id === topic.id)
-      if (!current) return
-      const entry = current.nodes.find(item => item.id === node.id)
-      if (entry && !entry.points.trim()) {
-        const status = await generatePoints(current, entry, false, request)
-        if (status === 401 || status === 403 || status === 409 || status === 429 ||
-            (request.expectedMode === 'chatgpt' && (status === 502 || status === 503 || status === 504))) return
-      }
-      const key = generationKey(topic.id, node.id)
-      useGeneration.setState(state => ({ queued: state.queued.filter(item => item !== key) }))
+  if (restored.some((map, index) => map !== maps[index])) save(restored)
+
+  return useStore.subscribe((state, previous) => {
+    if (state.cards === previous.cards) return
+    const id = mapId(state.doc?.id, state.conversationId)
+    const library = useLibrary.getState()
+    const map = library.maps.find(item => item.id === id)
+    if (!map) return
+
+    const cards = Object.values(state.cards)
+    const switched = id !== mapId(previous.doc?.id, previous.conversationId)
+    if (!switched && !cards.some(card => {
+      const old = previous.cards[card.id]
+      return card.status === 'done' && (old?.status !== 'done' || old.content !== card.content ||
+        card.followups.some((entry, index) => !entry.pending && old.followups[index] !== entry))
+    })) return
+
+    // Use the saved chat on restoration so interrupted replies stay out of its review notes.
+    const snapshot = switched && !state.doc ? readConversationSnapshot(state.conversationId) : null
+    const updated = snapshot
+      ? syncMap(map, snapshot.cards, new Map(snapshot.marks.map(mark => [mark.id, mark])))
+      : syncMap(map, cards, new Map(Object.entries(state.marks)))
+    if (updated !== map && library.update(id, () => updated) && library.open && library.current === id) {
+      void summarizeMap(id, { automatic: true })
     }
-  } finally {
-    useGeneration.setState(state => ({ queued: state.queued.filter(key => !keys.has(key)) }))
-  }
+  })
 }
 
-export function generationKey(topicId: string, nodeId: string) {
-  return topicId + ':' + nodeId
+interface Job {
+  running: boolean
+  total: number
+  finished: number
+  nodeId?: string
+  error?: string
 }
+
+export const useMapGeneration = create<{ jobs: Record<string, Job> }>(() => ({ jobs: {} }))
+const activeJobs = new Map<string, AbortController>()
 
 const plainQuestion = (question: string) => question.trim().replace(/^#{1,6}\s+/, '').trim()
 
 function completeOriginQuestion(node: KnowledgeNode, parent?: KnowledgeNode) {
   const question = plainQuestion(node.question)
   if (!/^(?:起源|由来)是什么[？?。]?$/.test(question)) return
-  const parentQuestion = node.parentTitle || parent?.question || node.source?.match(/^卡片「(.+)」$/)?.[1] || ''
-  const subject = plainQuestion(parentQuestion).match(/^([\p{L}\p{N}]{1,24})(?:有几种|有哪些种类|分为哪几类)[？?。]?$/u)?.[1]
-  if (!subject) return
-  return `${subject}的${question.replace(/[？?。]$/, '')}？`
-}
-
-export function needsQuestionContext(node: KnowledgeNode, parent?: KnowledgeNode) {
-  if (node.reviewQuestion || completeOriginQuestion(node, parent)) return false
-  const question = plainQuestion(node.question)
-  const missingSubject = /^(?:起源|来源|由来|含义|定义|原理|原因|目的|作用|区别|影响|条件|过程|特点)(?:是什么|有哪些|有哪些呢|在哪(?:里)?)[？?。]?$/.test(question)
-  return missingSubject || /^(?:(?:请问|那么)[，,\s]*)?(?:这(?:个|里|段(?:话|文字)?|句话|些)?|那(?:个|段|句话)?|它|其)[\s，,]*(?:是|指|有什么|怎么|如何|为什么|为何|啥|什么意思|又)/.test(question)
+  const subject = plainQuestion(node.parentTitle || parent?.question || '')
+    .match(/^([\p{L}\p{N}]{1,24})(?:有几种|有哪些种类|分为哪几类)[？?。]?$/u)?.[1]
+  if (subject) return `${subject}的${question.replace(/[？?。]$/, '')}？`
 }
 
 export function knowledgeQuestion(node: KnowledgeNode, parent?: KnowledgeNode) {
   return node.reviewQuestion || completeOriginQuestion(node, parent) || plainQuestion(node.question)
 }
 
-export function knowledgeTopicTitle(topic: Topic) {
-  const root = topic.nodes[0]
-  return root && topic.title === root.question ? knowledgeQuestion(root) : topic.title
+export function hasPendingSummary(node: KnowledgeNode) {
+  return !node.points.trim() && !node.editedPoints && !!node.content.trim()
 }
 
-export async function generatePoints(topic: Topic, node: KnowledgeNode, questionOnly = false, request?: GenerationRequest) {
-  const key = generationKey(topic.id, node.id)
-  if (useGeneration.getState().pending[key]) return
-  useGeneration.setState(s => ({ pending: { ...s.pending, [key]: questionOnly ? 'question' : 'points' }, errors: { ...s.errors, [key]: '' } }))
+export async function summarizeMap(id: string, { replace = false, automatic = false } = {}) {
+  let config: Awaited<ReturnType<typeof getConfig>> | null = null
+  if (automatic) {
+    const map = useLibrary.getState().maps.find(item => item.id === id)
+    if (activeJobs.has(id) || !map?.nodes.some(hasPendingSummary)) return
+    config = await getConfig().catch(() => null)
+    if (config?.mode !== 'api' || !config.hasKey) return
+  }
+  const map = useLibrary.getState().maps.find(item => item.id === id)
+  if (!map || (!replace && activeJobs.has(id))) return
+  activeJobs.get(id)?.abort()
+  const total = map.nodes.filter(hasPendingSummary).length
+  if (!total && !activeJobs.has(id)) return
+  const controller = new AbortController()
+  activeJobs.set(id, controller)
+  const job: Job = { running: true, total, finished: 0 }
+  const publish = () => useMapGeneration.setState(state => ({ jobs: { ...state.jobs, [id]: { ...job } } }))
   try {
-    const parent = topic.nodes.find(item => item.id === node.parentId)
-    const { points, reviewQuestion } = await summarizeKnowledge({
-      ...node,
-      question: knowledgeQuestion(node, parent),
-      parentTitle: node.parentTitle || parent?.question,
-      parentContent: node.parentContent || parent?.content,
-      rewriteQuestion: needsQuestionContext(node, parent),
-      questionOnly,
-      ...request,
-    })
-    useLibrary.getState().update(topic.id, item => ({
-      ...item, nodes: item.nodes.map(current => current.id === node.id ? {
-        ...current,
-        points: !questionOnly && current.points === node.points ? points.join('\n') : current.points,
-        reviewQuestion: current.reviewQuestion || reviewQuestion,
-      } : current),
-    }))
+    if (!total) return
+    publish()
+    const { mode } = config ?? await getConfig()
+    while (!controller.signal.aborted) {
+      const current = useLibrary.getState().maps.find(item => item.id === id)
+      if (!current) break
+      const pending = current.nodes.filter(hasPendingSummary)
+      const node = pending[0]
+      if (!node) break
+      job.total = job.finished + pending.length
+      job.nodeId = node.id
+      publish()
+      const parent = current.nodes.find(item => item.id === node.parentId)
+      const question = knowledgeQuestion(node, parent)
+      const { points, reviewQuestion } = await summarizeKnowledge({
+        ...node, question, parentTitle: node.parentTitle || parent?.question,
+        parentContent: node.parentContent || parent?.content,
+        rewriteQuestion: !node.reviewQuestion && question === plainQuestion(node.question),
+        questionOnly: false, automatic, expectedMode: mode, purpose: 'mindmap',
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      const latest = useLibrary.getState().maps.find(item => item.id === id)?.nodes.find(item => item.id === node.id)
+      if (!latest || !hasPendingSummary(latest) || !sameMaterial(latest, node)) continue
+      const saved = useLibrary.getState().update(id, item => ({
+        ...item, nodes: item.nodes.map(entry => entry.id === node.id ? {
+          ...entry, points: points.slice(0, 2).join('\n'),
+          reviewQuestion: entry.reviewQuestion || reviewQuestion,
+        } : entry),
+      }))
+      if (!saved) break
+      job.finished++
+    }
   } catch (error) {
-    useGeneration.setState(s => ({ errors: { ...s.errors, [key]: (error as Error).message } }))
-    return (error as Error & { status?: number }).status
+    job.error = (error as Error).message
   } finally {
-    useGeneration.setState(s => {
-      const pending = { ...s.pending }
-      delete pending[key]
-      return { pending }
-    })
+    if (activeJobs.get(id) === controller) {
+      activeJobs.delete(id)
+      job.running = false
+      publish()
+    }
   }
 }

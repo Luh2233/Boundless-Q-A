@@ -173,12 +173,19 @@ function restoreCard(card: Card): Card {
   }
 }
 
-function restoreWorkspace(id: string) {
-  const fallback = { cards: {}, marks: {}, cardSeq: 0, viewport: { x: 0, y: 0, scale: 1 } }
+export function readConversationSnapshot(id: string): SavedState | null {
   try {
     const raw = localStorage.getItem(conversationKey(id))
-    if (!raw) return fallback
-    const saved: SavedState = JSON.parse(raw)
+    const saved = raw && JSON.parse(raw)
+    return Array.isArray(saved?.cards) && Array.isArray(saved?.marks) ? saved : null
+  } catch { return null }
+}
+
+function restoreWorkspace(id: string) {
+  const fallback = { cards: {}, marks: {}, cardSeq: 0, viewport: { x: 0, y: 0, scale: 1 } }
+  const saved = readConversationSnapshot(id)
+  if (!saved) return fallback
+  try {
     return {
       cards: Object.fromEntries(saved.cards.map(c => [c.id, restoreCard(c)])),
       marks: Object.fromEntries(saved.marks.map(m => [m.id, { ...m, applied: false }])),
