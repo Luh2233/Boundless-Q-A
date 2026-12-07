@@ -1,28 +1,29 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Markdown } from '../cards/Markdown'
 import { clamp } from '../geom'
 import type { Viewport } from '../types'
 import { hasPendingSummary, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
 import type { KnowledgeMap, KnowledgeNode } from './library'
 
-function MapBranch({ node, parent, branchesByParent, generationNode, show }: {
+const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, show }: {
   node: KnowledgeNode
   parent?: KnowledgeNode
   branchesByParent: Map<string | null, KnowledgeNode[]>
   generationNode?: string
-  show: (node: KnowledgeNode) => void
+  show: (id: string) => void
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const branches = branchesByParent.get(node.id) ?? []
   const points = node.points.split('\n').filter(line => line.trim())
+  const question = knowledgeQuestion(node, parent)
   return (
     <li className="map-branch" data-map-node={node.id}>
       <div className="map-question">
         {node.excerpt && <p title={node.excerpt}>{node.excerpt}</p>}
-        <h4>{knowledgeQuestion(node, parent)}</h4>
+        <h4>{question}</h4>
       </div>
       <div className="map-answer-wrap">
-        <button className="map-answer" onClick={() => show(node)} aria-label={`查看回答：${knowledgeQuestion(node, parent)}`}>
+        <button className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}`}>
           {points.length ? <span className="map-points">
             {points.slice(0, 2).map((point, index) => <span key={index}>{point}</span>)}
           </span> : <span className="map-placeholder">
@@ -39,7 +40,7 @@ function MapBranch({ node, parent, branchesByParent, generationNode, show }: {
       )}
     </li>
   )
-}
+})
 
 function MapDetails({ map, node, onClose }: { map: KnowledgeMap; node: KnowledgeNode; onClose: () => void }) {
   const update = useLibrary(s => s.update)
@@ -92,14 +93,17 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   const job = useMapGeneration(s => s.jobs[map.id])
   const remove = useLibrary(s => s.remove)
   const node = map.nodes.find(item => item.id === selected)
-  const byId = new Map(map.nodes.map(item => [item.id, item]))
-  const children = new Map<string | null, KnowledgeNode[]>()
-  for (const item of map.nodes) {
-    const parentId = item.parentId && byId.has(item.parentId) && item.parentId !== item.id ? item.parentId : null
-    const siblings = children.get(parentId) ?? []
-    siblings.push(item)
-    children.set(parentId, siblings)
-  }
+  const children = useMemo(() => {
+    const ids = new Set(map.nodes.map(item => item.id))
+    const branches = new Map<string | null, KnowledgeNode[]>()
+    for (const item of map.nodes) {
+      const parentId = item.parentId && ids.has(item.parentId) && item.parentId !== item.id ? item.parentId : null
+      const siblings = branches.get(parentId) ?? []
+      siblings.push(item)
+      branches.set(parentId, siblings)
+    }
+    return branches
+  }, [map.nodes])
   const reveal = (element: Element) => {
     const frame = viewport.current?.getBoundingClientRect()
     if (!frame?.width || !frame.height) return
@@ -226,7 +230,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           }}>
           <ul className="map-roots" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
             {(children.get(null) ?? []).map(root => <MapBranch key={root.id} node={root}
-              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} show={item => setSelected(item.id)} />)}
+              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} show={setSelected} />)}
           </ul>
         </div>
         <div className="map-navigation" role="group" aria-label="导图视图">

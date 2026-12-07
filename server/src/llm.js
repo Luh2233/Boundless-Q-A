@@ -47,7 +47,7 @@ export async function* chatStream({
         buf = buf.slice(i + 1);
         if (!line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
-        if (data === '[DONE]') { drained = true; return; }
+        if (data === '[DONE]') return;
         try {
           const j = JSON.parse(data);
           const d = j.choices?.[0]?.delta?.content;

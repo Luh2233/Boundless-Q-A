@@ -63,28 +63,29 @@ const clip = (v, n) => {
 };
 
 export function docContext(doc, page) {
-  if (!doc || !doc.pages?.length) return '（论文文本暂缺）';
+  if (!Array.isArray(doc?.pages) || !doc.pages.length) return '（论文文本暂缺）';
   const pages = doc.pages;
-  const fullLen = pages.reduce((s, p) => s + (p.text || '').length, 0);
-  if (fullLen <= 26000) {
-    return pages.map(p => `【第${p.index + 1}页】\n${p.text}`).join('\n\n');
+  if (pages.length <= 200 && pages.reduce((size, page) => size + str(page?.text).length, 0) <= 26000) {
+    return pages.map((p, index) => `【第${index + 1}页】\n${str(p?.text)}`).join('\n\n');
   }
   const keep = new Set([0, pages.length - 1]);
   if (Number.isInteger(page) && page >= 1 && page <= pages.length) {
     for (const i of [page - 2, page - 1, page]) if (i >= 0 && i < pages.length) keep.add(i);
   }
-  const parts = [];
-  pages.forEach((p, i) => {
-    if (keep.has(i)) parts.push(`【第${i + 1}页】\n${(p.text || '').slice(0, 9000)}`);
-    else parts.push(`【第${i + 1}页·开头】${(p.text || '').slice(0, 130).replace(/\s+/g, ' ')}…`);
-  });
-  return parts.join('\n\n');
+  const step = Math.ceil(pages.length / 60);
+  const included = new Set(keep);
+  for (let i = 0; i < pages.length; i += step) included.add(i);
+  return [...included].sort((a, b) => a - b).map(i => {
+    const text = str(pages[i]?.text);
+    return keep.has(i) ? `【第${i + 1}页】\n${text.slice(0, 9000)}`
+      : `【第${i + 1}页·开头】${text.slice(0, 130).replace(/\s+/g, ' ')}…`;
+  }).join('\n\n');
 }
 
 function memoryIndex(cards) {
   if (!Array.isArray(cards) || !cards.length) return '';
-  const rows = cards.slice(0, LIMITS.cards).map(c => {
-    const concepts = Array.isArray(c.concepts) ? c.concepts.slice(0, LIMITS.cardConcepts).map(str) : [];
+  const rows = cards.slice(0, LIMITS.cards).filter(c => c && typeof c === 'object').map(c => {
+    const concepts = Array.isArray(c.concepts) ? c.concepts.slice(0, LIMITS.cardConcepts).map(item => clip(item, 48)) : [];
     return `卡片#${Number(c.id)}｜第${Number(c.depth) || 1}层｜${clip(c.summary, LIMITS.cardSummary)}｜关键词：${concepts.join('、')}`;
   });
   return `【画布上已有的讲解记忆】\n${rows.join('\n')}`;
@@ -211,40 +212,36 @@ export function holdbackLength(full, marker = MEMO_MARKER) {
  * 关键点：没有 marker 时 finish 必须把整段尾部发完（旧实现会固定扣住 10 个字符）。
  */
 export function createMemoGate(marker = MEMO_MARKER) {
-  let full = '';
-  let sent = 0;
-  let cutAt = -1;
-
-  const locate = () => {
-    if (cutAt < 0) {
-      const i = full.indexOf(marker);
-      if (i >= 0) cutAt = i;
-    }
-  };
-
-  const take = end => {
-    if (end <= sent) return '';
-    const out = full.slice(sent, end);
-    sent = end;
-    return out;
-  };
+  const chunks = [];
+  let tail = '';
+  let foundMarker = false;
 
   return {
     push(chunk) {
-      if (chunk) full += chunk;
-      locate();
-      if (cutAt >= 0) return take(cutAt);
-      return take(full.length - holdbackLength(full, marker));
+      if (!chunk) return '';
+      chunks.push(chunk);
+      if (foundMarker) return '';
+      const part = tail + chunk;
+      const position = part.indexOf(marker);
+      if (position !== -1) {
+        foundMarker = true;
+        tail = '';
+        return part.slice(0, position);
+      }
+      const cut = part.length - holdbackLength(part, marker);
+      tail = part.slice(cut);
+      return part.slice(0, cut);
     },
     finish() {
-      locate();
-      return take(cutAt >= 0 ? cutAt : full.length);
+      const out = tail;
+      tail = '';
+      return out;
     },
     get full() {
-      return full;
+      return chunks.join('');
     },
     get truncated() {
-      return cutAt < 0;
+      return !foundMarker;
     },
   };
 }

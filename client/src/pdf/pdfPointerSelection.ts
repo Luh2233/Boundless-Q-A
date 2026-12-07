@@ -14,16 +14,31 @@ function textRuns(layer: HTMLElement): TextRun[] {
   })
 }
 
-function hitText(runs: TextRun[], x: number, y: number, starting: boolean) {
+interface RunGeometry {
+  bounds: DOMRect
+  runs: TextRun[]
+  children: number
+}
+
+function hitText(layer: HTMLElement, x: number, y: number, cache: WeakMap<HTMLElement, RunGeometry>, starting: boolean) {
+  const bounds = layer.getBoundingClientRect()
+  let geometry = cache.get(layer)
+  if (geometry?.bounds.width !== bounds.width || geometry?.bounds.height !== bounds.height ||
+      geometry.children !== layer.childElementCount) {
+    geometry = { bounds, runs: textRuns(layer), children: layer.childElementCount }
+    cache.set(layer, geometry)
+  }
+  const tx = x + geometry.bounds.left - bounds.left
+  const ty = y + geometry.bounds.top - bounds.top
   let nearest: TextRun | undefined
   let best = Infinity
-  for (const run of runs) {
+  for (const run of geometry.runs) {
     const { box } = run
-    const dx = Math.max(box.left - x, x - box.right, 0)
-    const dy = Math.max(box.top - y, y - box.bottom, 0)
+    const dx = Math.max(box.left - tx, tx - box.right, 0)
+    const dy = Math.max(box.top - ty, ty - box.bottom, 0)
     if (starting && (dx > 6 || dy > 4)) continue
     // Prefer a run on the current line over a nearby run on another line.
-    const score = Math.hypot(dx, dy * 8) + Math.abs(y - (box.top + box.bottom) / 2) * 0.05
+    const score = Math.hypot(dx, dy * 8) + Math.abs(ty - (box.top + box.bottom) / 2) * 0.05
     if (score < best) { best = score; nearest = run }
   }
   if (!nearest) return null
@@ -60,7 +75,8 @@ export function bindPdfSelection(reader: HTMLElement) {
         event.shiftKey || reader.closest('.space-pan') || !(event.target instanceof Element)) return
     const layer = event.target.closest<HTMLElement>('.pdf-textlayer')
     if (!layer) return
-    const origin = hitText(textRuns(layer), event.clientX, event.clientY, true)
+    const cache = new WeakMap<HTMLElement, RunGeometry>()
+    const origin = hitText(layer, event.clientX, event.clientY, cache, true)
     if (!origin) {
       event.preventDefault()
       document.getSelection()?.removeAllRanges()
@@ -78,7 +94,7 @@ export function bindPdfSelection(reader: HTMLElement) {
       const page = target?.closest('[data-page-index]')
       const targetLayer = page?.querySelector<HTMLElement>('.pdf-textlayer')
       if (!targetLayer || !reader.contains(targetLayer)) return
-      const end = hitText(textRuns(targetLayer), e.clientX, e.clientY, false)
+      const end = hitText(targetLayer, e.clientX, e.clientY, cache, false)
       if (end) selection.setBaseAndExtent(origin.node, origin.offset, end.node, end.offset)
     }
     const finish = (e: PointerEvent) => { if (e.pointerId === pointerId) stop?.() }

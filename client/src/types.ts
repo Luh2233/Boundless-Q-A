@@ -36,6 +36,7 @@ export interface FollowUp {
   q: string
   a: string
   pending?: boolean
+  failed?: boolean
 }
 
 export interface CardMemo {

@@ -1,150 +1,111 @@
-import { useEffect, useRef, useState } from 'react'
-import * as pdfjsLib from 'pdfjs-dist'
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url'
-import { useStore, pdfRef } from '../store'
+import { memo, useEffect, useRef, useState } from 'react'
+import type { PageViewport, RenderTask, TextLayerRenderTask } from 'pdfjs-dist'
+import type { Mark, PdfMarkPage } from '../types'
+import { pdfRef, useStore } from '../store'
 import { clamp } from '../geom'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
+interface PageProps {
+  pageIndex: number
+  pageWidth: number
+  fallbackRatio: number
+  marks?: { mark: Mark; group: PdfMarkPage }[]
+  visible: boolean
+  visited: boolean
+}
 
-export function PdfPage({ pageIndex, pageWidth, fallbackRatio }: { pageIndex: number; pageWidth: number; fallbackRatio: number }) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const textLayerRef = useRef<HTMLDivElement>(null)
-  const [aspect, setAspect] = useState<number | null>(null)
-  const pageHeight = pageWidth * (aspect ?? fallbackRatio)
-  const [textReady, setTextReady] = useState(false)
-  const [visible, setVisible] = useState(false)
-  const [textRequested, setTextRequested] = useState(false)
-  const zoom = useStore(s => s.viewport.scale)
-  const marks = useStore(s => s.marks)
+const PIXEL_BUDGET = 4_000_000
+const MAX_CANVAS_SIDE = 4096
+
+export const PdfPage = memo(function PdfPage({ pageIndex, pageWidth, fallbackRatio, marks, visible, visited }: PageProps) {
+  const [base, setBase] = useState<PageViewport | null>(null)
+  const pageNumber = pageIndex + 1
+  const pageHeight = pageWidth * (base ? base.height / base.width : fallbackRatio)
   const bumpEdges = useStore(s => s.bumpEdges)
-  const renderTaskRef = useRef<any>(null)
-
-  /* 可见性（视口外 ±700px 才渲染） */
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const io = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
-      root: el.closest('.pdf-pages'),
-      rootMargin: '700px',
-    })
-    io.observe(el)
-    return () => io.disconnect()
-  }, [])
-
-  /* 页框先测量，文本层只在靠近阅读区时建立。 */
-  useEffect(() => {
-    if (visible) setTextRequested(true)
-  }, [visible])
 
   useEffect(() => {
     let cancelled = false
-    void pdfRef.pdf?.getPage(pageIndex + 1).then((page: any) => {
-      if (cancelled) return
-      const base = page.getViewport({ scale: 1 })
-      setAspect(base.height / base.width)
+    void pdfRef.pdf?.getPage(pageNumber).then(page => {
+      if (!cancelled) setBase(page.getViewport({ scale: 1 }))
     }).catch(() => {})
     return () => { cancelled = true }
-  }, [pageIndex])
+  }, [pageNumber])
 
+  useEffect(() => { if (base && marks?.length) bumpEdges() }, [base, marks, bumpEdges])
+
+  return (
+    <div className="pdf-page" data-page-index={pageNumber} style={{ width: pageWidth, height: pageHeight }}>
+      {base && visible && <PageBitmap pageNumber={pageNumber} pageWidth={pageWidth} base={base} />}
+      {base && visited && <PageText pageNumber={pageNumber} scale={pageWidth / base.width} base={base} />}
+      {marks?.map(({ mark, group }) => group.rects.map((r, i) => (
+        <div key={`${mark.id}-${i}`} className={`mark-overlay d${Math.min(mark.depth, 5)}`}
+          data-mark-anchor={mark.pages?.[0]?.page === pageNumber && i === 0 ? mark.id : undefined}
+          data-mark-id={mark.id}
+          style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }} />
+      )))}
+      <div className="pdf-page-num">{pageNumber}</div>
+    </div>
+  )
+})
+
+function PageBitmap({ pageNumber, pageWidth, base }: { pageNumber: number; pageWidth: number; base: PageViewport }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const zoom = useStore(s => s.viewport.scale)
   useEffect(() => {
-    const layer = textLayerRef.current
-    if (!textRequested || !layer || !pdfRef.pdf) return
+    let cancelled = false
+    let task: RenderTask | undefined
     const pdf = pdfRef.pdf
-    let cancelled = false
-    let task: ReturnType<typeof pdfjsLib.renderTextLayer> | undefined
-    layer.replaceChildren()
-    void (async () => {
-      const page = await pdf.getPage(pageIndex + 1)
-      if (cancelled) return
-      const base = page.getViewport({ scale: 1 })
-      const viewport = page.getViewport({ scale: pageWidth / base.width })
-      layer.style.setProperty('--scale-factor', String(viewport.scale))
-      task = pdfjsLib.renderTextLayer({
-        container: layer,
-        viewport,
-        textContentSource: page.streamTextContent(),
-      })
-      await task.promise
-      if (cancelled) return
-      setTextReady(true)
-      bumpEdges()
-    })().catch(() => {})
-    return () => { cancelled = true; task?.cancel() }
-  }, [pageIndex, bumpEdges, textRequested, pageWidth])
-
-  /* 位图：可见时渲染，缩放变化后防抖重渲（保持清晰） */
-  useEffect(() => {
-    if (!visible || aspect === null) return
-    let cancelled = false
+    const canvas = canvasRef.current
+    const context = canvas?.getContext('2d')
+    if (!pdf || !canvas || !context) return
     const timer = setTimeout(async () => {
-      const pdf = pdfRef.pdf
-      const canvas = canvasRef.current
-      if (!pdf || !canvas || cancelled) return
       try {
-        const page = await pdf.getPage(pageIndex + 1)
+        const page = await pdf.getPage(pageNumber)
         if (cancelled) return
-        const base = page.getViewport({ scale: 1 })
-        const s = pageWidth / base.width
-        const vp = page.getViewport({ scale: s })
-        const dpr = clamp(window.devicePixelRatio || 1, 1, 2)
-        const res = clamp(dpr * zoom, 0.7, 3.2)
-        canvas.width = Math.floor(vp.width * res)
-        canvas.height = Math.floor(vp.height * res)
-        renderTaskRef.current?.cancel?.()
-        const task = page.render({
-          canvasContext: canvas.getContext('2d')!,
-          viewport: vp,
-          transform: [res, 0, 0, res, 0, 0],
-        })
-        renderTaskRef.current = task
+        const viewport = page.getViewport({ scale: pageWidth / base.width })
+        const target = clamp(clamp(window.devicePixelRatio || 1, 1, 2) * zoom, 0.7, 3.2)
+        const scale = Math.min(target, Math.sqrt(PIXEL_BUDGET / (viewport.width * viewport.height)),
+          MAX_CANVAS_SIDE / Math.max(viewport.width, viewport.height))
+        canvas.width = Math.max(1, Math.floor(viewport.width * scale))
+        canvas.height = Math.max(1, Math.floor(viewport.height * scale))
+        task = page.render({ canvasContext: context, viewport, transform: [scale, 0, 0, scale, 0, 0] })
         await task.promise
-      } catch { /* 渲染中断（缩放中被取消） */ }
-    }, 220)
+      } catch (error) {
+        if (!cancelled && (error as Error).name !== 'RenderingCancelledException') {
+          useStore.getState().setToast(`第 ${pageNumber} 页渲染失败，请重新打开 PDF。`, 'error')
+        }
+      }
+    }, 180)
     return () => {
       cancelled = true
       clearTimeout(timer)
-      renderTaskRef.current?.cancel?.()
+      task?.cancel()
     }
-  }, [visible, aspect, zoom, pageIndex, pageWidth])
+  }, [base, pageNumber, pageWidth, zoom])
 
-  const pageMarks = Object.values(marks).filter(
-    m => m.kind === 'pdf' && m.pages?.some(p => p.page === pageIndex + 1),
-  )
+  return <canvas ref={canvasRef} className="pdf-canvas" width={0} height={0} />
+}
+
+function PageText({ pageNumber, scale, base }: { pageNumber: number; scale: number; base: PageViewport }) {
+  const layerRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const layer = layerRef.current
+    const pdf = pdfRef.pdf
+    if (!layer || !pdf) return
+    let cancelled = false
+    let task: TextLayerRenderTask | undefined
+    layer.replaceChildren()
+    layer.style.setProperty('--scale-factor', '1')
+    void Promise.all([import('./engine'), pdf.getPage(pageNumber)]).then(async ([{ renderTextLayer }, page]) => {
+      if (cancelled) return
+      task = renderTextLayer({ container: layer, viewport: base, textContentSource: page.streamTextContent() })
+      await task.promise
+    }).catch(() => {})
+    return () => { cancelled = true; task?.cancel() }
+  }, [base, pageNumber])
 
   return (
-    <div
-      className="pdf-page"
-      ref={containerRef}
-      data-page-index={pageIndex + 1}
-      style={{ width: pageWidth, height: pageHeight }}
-    >
-      <canvas ref={canvasRef} className="pdf-canvas" style={{ width: '100%', height: '100%' }} />
-      <div className="pdf-textlayer" ref={textLayerRef} />
-      {/* 标注覆盖层（归一化矩形，随页面缩放） */}
-      {aspect !== null &&
-        pageMarks.map(m => {
-          const group = m.pages!.find(p => p.page === pageIndex + 1)!
-          const isFirstPage = m.pages![0].page === pageIndex + 1
-          return group.rects.map((r, i) => (
-            <div
-              key={`${m.id}-${i}`}
-              className={`mark-overlay d${Math.min(m.depth, 5)}`}
-              data-mark-anchor={isFirstPage && i === 0 ? m.id : undefined}
-              data-mark-id={m.id}
-              style={{
-                left: `${r.x * 100}%`,
-                top: `${r.y * 100}%`,
-                width: `${r.w * 100}%`,
-                height: `${r.h * 100}%`,
-              }}
-            />
-          ))
-        })}
-      {aspect !== null && (
-        <div className="pdf-page-num">{pageIndex + 1}</div>
-      )}
-      {textReady ? null : <div className="pdf-page-ph" />}
+    <div className="pdf-text-fit" style={{ width: base.width, height: base.height, transform: `scale(${scale})` }}>
+      <div className="pdf-textlayer" ref={layerRef} />
     </div>
   )
 }

@@ -5,10 +5,25 @@ import { clamp, screenToWorld } from './geom'
 import { unwrapMark, wrapRangeWithMark } from './marks/wrapRange'
 import { buildPdfMarkFromRange } from './marks/pdfSelection'
 import type { AnchorRect } from './marks/pdfSelection'
+import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import { contextAround } from './lib/text'
 
 /* pdf.js 的文档代理放在模块级（不可序列化，不入 store） */
-export const pdfRef: { pdf: any } = { pdf: null }
+export const pdfRef: { pdf: PDFDocumentProxy | null } = { pdf: null }
+let documentVersion = 0
+let loadingPdf: PDFDocumentLoadingTask | undefined
+
+function cancelDocumentLoad() {
+  documentVersion++
+  void loadingPdf?.destroy().catch(() => {})
+  loadingPdf = undefined
+}
+
+function replacePdf(pdf: PDFDocumentProxy | null) {
+  const previous = pdfRef.pdf
+  pdfRef.pdf = pdf
+  if (previous && previous !== pdf) void previous.destroy().catch(() => {})
+}
 
 export const DOC_WORLD_WIDTH = 820
 const PDF_TOOLBAR_HEIGHT = 54
@@ -168,7 +183,7 @@ function restoreCard(card: Card): Card {
       ? { status: 'error' as const, error: '生成已中断。' }
       : {}),
     followups: card.followups.map(f => f.pending
-      ? { ...f, pending: false, a: f.a || '生成已中断。' }
+      ? { ...f, pending: false, failed: true, a: f.a || '生成已中断。' }
       : f),
   }
 }
@@ -215,7 +230,11 @@ function persistNow(keepalive = false) {
       if (!keepalive && current.doc?.id === id) current.setToast('文档讲解保存失败，请检查服务连接。', 'error')
     })
   } else {
-    try { localStorage.setItem(conversationKey(s.conversationId), JSON.stringify(state)) } catch { /* 存储不可用 */ }
+    try {
+      localStorage.setItem(conversationKey(s.conversationId), JSON.stringify(state))
+    } catch {
+      if (!keepalive) s.setToast('浏览器存储不可用，当前对话尚未保存。', 'error')
+    }
   }
 }
 function touchPersist() {
@@ -381,7 +400,10 @@ export const useStore = create<Store>((set, get) => ({
     }, 3600)
   },
 
-  setViewport: v => set({ viewport: v }),
+  setViewport: v => {
+    set({ viewport: v, selectionToolbar: null })
+    touchPersist()
+  },
 
   zoomAt: (clientX, clientY, factor) => {
     const st = get()
@@ -395,6 +417,7 @@ export const useStore = create<Store>((set, get) => ({
       viewport: { x: px - (px - v.x) * k, y: py - (py - v.y) * k, scale: ns },
       selectionToolbar: null,
     })
+    touchPersist()
   },
 
   zoomTo: scale => {
@@ -406,9 +429,13 @@ export const useStore = create<Store>((set, get) => ({
     const ns = clamp(scale, 0.15, 4)
     const k = ns / v.scale
     set({ viewport: { x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k, scale: ns } })
+    touchPersist()
   },
 
-  panBy: (dx, dy) => set(s => ({ viewport: { ...s.viewport, x: s.viewport.x + dx, y: s.viewport.y + dy }, selectionToolbar: null })),
+  panBy: (dx, dy) => {
+    const { x, y, scale } = get().viewport
+    get().setViewport({ x: x + dx, y: y + dy, scale })
+  },
 
   fitDoc: () => {
     const { pdfNode, pdfPageRatio } = get()
@@ -459,9 +486,11 @@ export const useStore = create<Store>((set, get) => ({
     if (get().loading) return
     if (!/\.pdf$/i.test(file.name)) { get().setToast('请选择 PDF 文件', 'error'); return }
     const { setLoading, setToast, openDoc: _open } = get()
+    const version = ++documentVersion
     try {
       setLoading(true, '正在上传 PDF…')
       const { id, duplicate } = await api.uploadPdf(file)
+      if (version !== documentVersion) return
       if (duplicate) {
         if (get().doc?.id !== id) await _open(id, file.name.replace(/\.pdf$/i, ''))
         if (get().doc?.id === id) setToast('此 PDF 已导入，正在使用原文档和讲解记录。')
@@ -470,40 +499,51 @@ export const useStore = create<Store>((set, get) => ({
       setLoading(true, '正在解析论文…')
       await _open(id, file.name.replace(/\.pdf$/i, ''))
     } catch (e) {
-      setToast(`导入失败：${(e as Error).message}`, 'error')
+      if (version === documentVersion) setToast(`导入失败：${(e as Error).message}`, 'error')
     } finally {
-      setLoading(false)
+      if (version === documentVersion) setLoading(false)
     }
   },
 
   openDoc: async (id, titleOverride) => {
+    cancelDocumentLoad()
+    const version = documentVersion
     const { setLoading, setToast } = get()
+    let task: PDFDocumentLoadingTask | undefined
     try {
       setLoading(true, '正在加载论文…')
-      const res = await fetch(api.getDocFileUrl(id))
-      if (!res.ok) throw new Error('无法读取 PDF 文件')
-      const buf = await res.arrayBuffer()
-      const pdfjs: any = await import('pdfjs-dist')
-      const pdf = await pdfjs.getDocument({ data: buf, isEvalSupported: false }).promise
-
+      const engine = await import('./pdf/engine')
+      if (version !== documentVersion) return
+      task = loadingPdf = engine.getDocument({ url: api.getDocFileUrl(id), isEvalSupported: false })
+      const [pdf, metadata, saved] = await Promise.all([
+        task.promise,
+        api.getDoc(id).catch((error: Error & { status?: number }) => {
+          if (error.status === 404) return null
+          throw error
+        }),
+        api.getDocState(id),
+      ])
+      if (version !== documentVersion) return
       const firstPage = (await pdf.getPage(1)).getViewport({ scale: 1 })
       const pdfPageRatio = firstPage.height / firstPage.width
-      let meta: DocMeta
-      try {
-        meta = await api.getDoc(id)
-        if (!meta.pages?.length) throw new Error('no pages')
-      } catch {
-        // 服务端没有文本（或新建），前端自行提取
-        const pages: { index: number; text: string }[] = []
-        for (let i = 1; i <= pdf.numPages; i++) {
-          const page = await pdf.getPage(i)
-          const tc = await page.getTextContent()
-          const text = tc.items.map((it: any) => it.str + (it.hasEOL ? '\n' : ' ')).join('')
-          pages.push({ index: i - 1, text })
+      let meta = metadata
+      if (meta?.pages?.length !== pdf.numPages) {
+        const pages: DocMeta['pages'] = []
+        for (let index = 0; index < pdf.numPages; index += 8) {
+          if (version !== documentVersion) return
+          const count = Math.min(8, pdf.numPages - index)
+          pages.push(...await Promise.all(Array.from({ length: count }, async (_, offset) => {
+            const page = await pdf.getPage(index + offset + 1)
+            const content = await page.getTextContent()
+            const text = content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('')
+            return { index: index + offset, text }
+          })))
         }
-        meta = { id, title: titleOverride || `文档 ${id.slice(0, 6)}`, pages }
+        if (version !== documentVersion) return
+        meta = { id, title: metadata?.title || titleOverride || `文档 ${id.slice(0, 6)}`, pages }
         await api.saveDocMeta(meta)
       }
+      if (version !== documentVersion) return
 
       // 恢复画布状态
       let cards: Record<string, Card> = {}
@@ -511,7 +551,7 @@ export const useStore = create<Store>((set, get) => ({
       let cardSeq = 0
       let viewport: Viewport | null = null
       let pdfNode: SavedState['pdfNode'] = { x: 0, y: 0, width: PDF_VIEWER_WIDTH }
-      const { state } = await api.getDocState(id)
+      const { state } = saved
       if (state) {
         cardSeq = state.cardSeq || 0
         pdfNode = state.pdfNode ? { ...state.pdfNode, width: state.pdfNode.resized ? clamp(state.pdfNode.width, 360, 1800) : PDF_VIEWER_WIDTH } : pdfNode
@@ -541,7 +581,8 @@ export const useStore = create<Store>((set, get) => ({
       const height = stage?.clientHeight ?? window.innerHeight
       const viewerHeight = pdfViewerHeight(pdfNode, pdfPageRatio)
       const scale = clamp(Math.min((width - 40) / pdfNode.width, (height - 100) / viewerHeight), 0.15, 1)
-      pdfRef.pdf = pdf
+      loadingPdf = undefined
+      replacePdf(pdf)
       set(s => ({
         doc: meta,
         cards, marks, cardSeq, pdfNode, pdfPageRatio,
@@ -556,32 +597,38 @@ export const useStore = create<Store>((set, get) => ({
         edgesVersion: s.edgesVersion + 1,
       }))
     } catch (e) {
-      setToast(`打开失败：${(e as Error).message}`, 'error')
+      if (version === documentVersion) setToast(`打开失败：${(e as Error).message}`, 'error')
     } finally {
-      setLoading(false)
+      if (task && loadingPdf === task) {
+        loadingPdf = undefined
+        void task.destroy().catch(() => {})
+      }
+      if (version === documentVersion) setLoading(false)
     }
   },
 
   closeDoc: (save = true) => {
+    cancelDocumentLoad()
     if (save) persistNow()
     else if (persistTimer) { clearTimeout(persistTimer); persistTimer = null }
     cancelRequests()
     if (tweenRaf) cancelAnimationFrame(tweenRaf)
-    pdfRef.pdf = null
-    set(s => ({ ...restoreWorkspace(s.conversationId), doc: null, selectionToolbar: null, activeCardId: null, cardMenuFor: null, edgesVersion: s.edgesVersion + 1 }))
+    replacePdf(null)
+    set(s => ({ ...restoreWorkspace(s.conversationId), doc: null, loading: false, selectionToolbar: null, activeCardId: null, cardMenuFor: null, edgesVersion: s.edgesVersion + 1 }))
   },
 
   switchConversation: (id = crypto.randomUUID()) => {
     const st = get()
-    if (!st.doc && st.conversationId === id) return
+    if (!st.doc && st.conversationId === id && !st.loading) return
+    cancelDocumentLoad()
     persistNow()
     cancelRequests()
     if (tweenRaf) cancelAnimationFrame(tweenRaf)
-    pdfRef.pdf = null
+    replacePdf(null)
     document.getSelection()?.removeAllRanges()
     try { localStorage.setItem(activeConversationKey, id) } catch { /* 存储不可用 */ }
     set({
-      ...restoreWorkspace(id), conversationId: id, doc: null,
+      ...restoreWorkspace(id), conversationId: id, doc: null, loading: false,
       selectionToolbar: null, cardMenuFor: null, activeCardId: null, hover: null,
       edgesVersion: st.edgesVersion + 1,
     })
@@ -769,7 +816,7 @@ export const useStore = create<Store>((set, get) => ({
   followup: async (cardId, question) => {
     const st = get()
     const card = st.cards[cardId]
-    if (!card || !question.trim()) return
+    if (card?.status !== 'done' || !question.trim()) return
     const idx = card.followups.length
     set(s => ({
       cards: {
@@ -789,7 +836,7 @@ export const useStore = create<Store>((set, get) => ({
         content: card.content,
         sourceText: card.sourceText,
         memo: card.memo?.summary,
-        followups: card.followups.map(f => ({ q: f.q, a: f.a })),
+        followups: card.followups.filter(f => !f.pending && !f.failed).map(f => ({ q: f.q, a: f.a })),
         cards: buildCardsIndex(st),
       },
       {
@@ -804,7 +851,7 @@ export const useStore = create<Store>((set, get) => ({
           useStore.setState(s => {
             const c = s.cards[cardId]
             const followups = c.followups.slice()
-            followups[idx] = { ...followups[idx], a: `⚠️ ${msg}`, pending: false }
+            followups[idx] = { ...followups[idx], a: `⚠️ ${msg}`, pending: false, failed: true }
             return { cards: { ...s.cards, [cardId]: { ...c, followups } } }
           })
           get().setToast(`追问失败：${msg}`, 'error')

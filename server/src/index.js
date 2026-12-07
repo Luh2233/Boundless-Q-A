@@ -1,5 +1,4 @@
 import express from 'express';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { chatStream, chatOnce } from './llm.js';
 import { readKnowledgeOutput } from './knowledge.js';
@@ -25,7 +24,6 @@ const FOLLOWUP_TIMEOUT_MS = Number(process.env.FOLLOWUP_TIMEOUT_MS || 90_000);
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: JSON_LIMIT }));
 
 /* ---------------- 来源校验（替代原来的 CORS *） ---------------- */
 
@@ -69,6 +67,8 @@ app.use((req, res, next) => {
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
+
+app.use(express.json({ limit: JSON_LIMIT }));
 
 /* ---------------- SSE 工具 ---------------- */
 
@@ -241,8 +241,6 @@ const requireValidId = (req, res, next) => {
 // 只在本路由解析二进制体，并封顶 64MB；全局不再兜底吞任意类型的大包。
 const rawPdf = express.raw({ type: () => true, limit: UPLOAD_LIMIT });
 
-let uploadQueue = Promise.resolve();
-
 app.post('/api/upload', rawPdf, async (req, res) => {
   try {
     const buf = req.body;
@@ -252,15 +250,7 @@ app.post('/api/upload', rawPdf, async (req, res) => {
     if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') {
       return res.status(400).json({ error: '不是有效的 PDF 文件' });
     }
-    const upload = uploadQueue.then(async () => {
-      const existing = await store.findMatchingUpload(buf);
-      if (existing) return { id: existing, duplicate: true };
-      const id = crypto.randomUUID();
-      await store.saveUpload(id, buf);
-      return { id, duplicate: false };
-    });
-    uploadQueue = upload.then(() => {}, () => {});
-    res.json(await upload);
+    res.json(await store.importUpload(buf));
   } catch (err) {
     res.status(500).json({ error: failMessage(err) });
   }
@@ -273,12 +263,18 @@ app.get('/api/documents/:id/file', requireValidId, async (req, res) => {
   res.sendFile(p);
 });
 
-app.post('/api/documents', async (req, res) => {
+app.post('/api/documents', route(async (req, res) => {
   const { id, title, pages } = req.body || {};
-  if (!isValidId(id) || !Array.isArray(pages)) return res.status(400).json({ error: '参数不完整' });
-  await store.saveDocMeta({ id, title: title || '未命名文档', pages });
+  if (!isValidId(id) || !Array.isArray(pages) || !pages.length ||
+      !pages.every((page, index) => page?.index === index && typeof page.text === 'string')) {
+    return res.status(400).json({ error: '文档页数据不完整' });
+  }
+  const name = typeof title === 'string' && title.trim() ? title.trim().slice(0, 300) : '未命名文档';
+  if (!await store.saveDocMeta({ id, title: name, pages }, { requireUpload: true })) {
+    return res.status(404).json({ error: 'PDF 文件不存在或已删除' });
+  }
   res.json({ ok: true });
-});
+}));
 
 app.get('/api/documents', async (req, res) => {
   res.json(await store.listDocs({ withHistory: req.query.history === '1' }));
@@ -314,17 +310,16 @@ app.put('/api/documents/:id/state', requireValidId, async (req, res, next) => {
 
 /* ---------------- 讲解（SSE 流式） ---------------- */
 
-// 演示模式：把完整文本切块吐出，再附上解析出的记忆元数据
-async function emitWithMemo(res, fullText, { chunkSize = 6, delay = 14 } = {}) {
-  const { memo } = parseMemo(fullText);
-  const cut = fullText.indexOf('---MEMO---');
-  const bodyEnd = cut >= 0 ? cut : fullText.length;
-  for (let i = 0; i < bodyEnd; i += chunkSize) {
+async function emitDemo(res, fullText, withMemo) {
+  const { body, memo } = withMemo ? parseMemo(fullText) : { body: fullText };
+  const size = withMemo ? 6 : 8;
+  for (let i = 0; i < body.length; i += size) {
     if (res.destroyed) return;
-    sse(res, { type: 'delta', text: fullText.slice(i, Math.min(i + chunkSize, bodyEnd)) });
-    await new Promise(r => setTimeout(r, delay));
+    sse(res, { type: 'delta', text: body.slice(i, i + size) });
+    await new Promise(r => setTimeout(r, 14));
   }
-  sse(res, { type: 'memo', memo });
+  if (res.destroyed) return;
+  if (memo) sse(res, { type: 'memo', memo });
   sse(res, { type: 'done' });
 }
 
@@ -396,12 +391,12 @@ app.post('/api/knowledge/summarize', route(async (req, res) => {
   }
 }));
 
-app.post('/api/explain', route(async (req, res) => {
+const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(async (req, res) => {
   const body = req.body || {};
   let messages;
   try {
     const doc = body.docId ? await store.getDoc(body.docId) : null;
-    messages = buildExplainMessages(doc, body);
+    messages = buildMessages(doc, body);
   } catch (err) {
     if (err instanceof InvalidIdError) return res.status(400).json({ error: '无效的文档 ID' });
     return res.status(400).json({ error: failMessage(err) });
@@ -411,40 +406,15 @@ app.post('/api/explain', route(async (req, res) => {
   if (cfg.mode === 'chatgpt') requireLocalChatGPT(req);
   sseInit(res);
   if (cfg.mode === 'api' && !cfg.apiKey) {
-    await emitWithMemo(res, mockExplain(body));
-    return res.end();
+    await emitDemo(res, demo(body), withMemo);
+  } else {
+    await streamInto(res, cfg, messages, { timeoutMs, withMemo });
   }
-  await streamInto(res, cfg, messages, { timeoutMs: EXPLAIN_TIMEOUT_MS, withMemo: true });
   res.end();
-}));
+});
 
-app.post('/api/followup', route(async (req, res) => {
-  const body = req.body || {};
-  let messages;
-  try {
-    const doc = body.docId ? await store.getDoc(body.docId) : null;
-    messages = buildFollowupMessages(doc, body);
-  } catch (err) {
-    if (err instanceof InvalidIdError) return res.status(400).json({ error: '无效的文档 ID' });
-    return res.status(400).json({ error: failMessage(err) });
-  }
-
-  const cfg = await store.getConfig();
-  if (cfg.mode === 'chatgpt') requireLocalChatGPT(req);
-  sseInit(res);
-  if (cfg.mode === 'api' && !cfg.apiKey) {
-    const text = mockFollowup(body);
-    for (let i = 0; i < text.length; i += 8) {
-      if (res.destroyed) return res.end();
-      sse(res, { type: 'delta', text: text.slice(i, i + 8) });
-      await new Promise(r => setTimeout(r, 14));
-    }
-    sse(res, { type: 'done' });
-    return res.end();
-  }
-  await streamInto(res, cfg, messages, { timeoutMs: FOLLOWUP_TIMEOUT_MS, withMemo: false });
-  res.end();
-}));
+app.post('/api/explain', generationRoute(buildExplainMessages, mockExplain, EXPLAIN_TIMEOUT_MS, true));
+app.post('/api/followup', generationRoute(buildFollowupMessages, mockFollowup, FOLLOWUP_TIMEOUT_MS, false));
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 

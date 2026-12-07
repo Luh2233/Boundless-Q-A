@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { elWorldRect, clamp } from '../geom'
 
@@ -13,45 +13,50 @@ interface EdgePath {
   by: number
 }
 
-function computeEdges(): EdgePath[] {
-  const { marks, cards, viewport } = useStore.getState()
+function computeEdges(layer: SVGSVGElement): EdgePath[] {
+  const { marks, viewport } = useStore.getState()
+  const stage = layer.closest('#stage')
+  const connected = Object.values(marks).filter(mark => mark.targetCardId)
+  if (!stage || !connected.length) return []
+  const bounds = stage.getBoundingClientRect()
+  const cardRoots = new Map(Array.from(stage.querySelectorAll<HTMLElement>('[data-card-root]'), el => [el.dataset.cardRoot, el]))
+  const anchors = new Map(Array.from(stage.querySelectorAll<HTMLElement>('[data-mark-anchor]'), el => [el.dataset.markAnchor, el]))
+  const rects = new Map<Element, ReturnType<typeof elWorldRect>>()
+  const rect = (el: Element) => {
+    const cached = rects.get(el)
+    if (cached) return cached
+    const world = elWorldRect(el, viewport, bounds)
+    rects.set(el, world)
+    return world
+  }
   const out: EdgePath[] = []
-  for (const m of Object.values(marks)) {
-    if (!m.targetCardId) continue
-    const card = cards[m.targetCardId]
-    if (!card) continue
-    const cardEl = document.querySelector(`[data-card-root="${card.id}"]`)
+  for (const m of connected) {
+    const cardId = m.targetCardId!
+    const cardEl = cardRoots.get(cardId)
     if (!cardEl) continue
-
-    let anchorEl = document.querySelector(`[data-mark-anchor="${m.id}"]`)
-    // card 标注丢失（未重定位）→ 退化为从宿主卡片左缘出发
-    if (!anchorEl && m.kind === 'card' && m.ownerCardId) {
-      const owner = document.querySelector(`[data-card-root="${m.ownerCardId}"]`)
-      if (owner) anchorEl = owner
-    }
+    const anchorEl = anchors.get(m.id) || (m.kind === 'card' ? cardRoots.get(m.ownerCardId) : undefined)
     if (!anchorEl) continue
-
-    const a = elWorldRect(anchorEl, viewport)
-    const c = elWorldRect(cardEl, viewport)
+    const a = rect(anchorEl)
+    const c = rect(cardEl)
     const sourceCenter = a.x + a.w / 2
     const targetCenter = c.x + c.w / 2
     const direction = targetCenter >= sourceCenter ? 1 : -1
     const ax = direction === 1 ? a.x + a.w : a.x
     const clip = anchorEl.closest('.card-body-wrap, .pdf-pages')
-    const visible = clip ? elWorldRect(clip, viewport) : null
+    const visible = clip ? rect(clip) : null
     if (m.kind === 'pdf' && visible && (a.y + a.h <= visible.y || a.y >= visible.y + visible.h)) continue
     const ay = visible ? clamp(a.y + a.h + (m.kind === 'pdf' ? 0 : 3), visible.y, visible.y + visible.h) : a.y + a.h / 2
     const bx = direction === 1 ? c.x - 2 : c.x + c.w + 2
     const by = clamp(ay, c.y + 22, c.y + c.h - 16)
     const owner = visible ? anchorEl.closest('[data-card-root], [data-pdf-root]') : null
-    const ownerRect = owner ? elWorldRect(owner, viewport) : null
+    const ownerRect = owner ? rect(owner) : null
     const exit = ownerRect ? (direction === 1 ? ownerRect.x + ownerRect.w : ownerRect.x) : ax
     const bend = direction * (bx - exit) > 12 ? exit : ax
     const cp = Math.max(18, Math.abs(bx - bend) * 0.42) * direction
     out.push({
       id: m.id,
       markId: m.id,
-      cardId: card.id,
+      cardId,
       d: `M ${ax.toFixed(1)} ${ay.toFixed(1)} H ${bend.toFixed(1)} C ${(bend + cp).toFixed(1)} ${ay.toFixed(1)}, ${(bx - cp).toFixed(1)} ${by.toFixed(1)}, ${bx.toFixed(1)} ${by.toFixed(1)}`,
       ax, ay, bx, by,
     })
@@ -64,9 +69,10 @@ export function EdgeLayer() {
   const edgesVersion = useStore(s => s.edgesVersion)
   const hover = useStore(s => s.hover)
   const [paths, setPaths] = useState<EdgePath[]>([])
+  const layer = useRef<SVGSVGElement>(null)
 
   useEffect(() => {
-    const raf = requestAnimationFrame(() => setPaths(computeEdges()))
+    const raf = requestAnimationFrame(() => { if (layer.current) setPaths(computeEdges(layer.current)) })
     return () => cancelAnimationFrame(raf)
   }, [edgesVersion])
 
@@ -79,7 +85,7 @@ export function EdgeLayer() {
   }, [])
 
   return (
-    <svg aria-hidden="true" className="edge-layer" style={{ overflow: 'visible' }}>
+    <svg ref={layer} aria-hidden="true" className="edge-layer" style={{ overflow: 'visible' }}>
       {paths.map(p => {
         const active = hover?.cardId === p.cardId || hover?.markId === p.markId
         return (

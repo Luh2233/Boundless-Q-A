@@ -308,6 +308,15 @@ input::placeholder { color: var(--ink-3); }
 .pdf-canvas {
   display: block;
   border-radius: 4px;
+  width: 100%;
+  height: 100%;
+}
+
+.pdf-text-fit {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+  z-index: 2;
 }
 
 .pdf-textlayer {
@@ -346,21 +355,6 @@ input::placeholder { color: var(--ink-3); }
   font-size: 11px;
   color: var(--ink-3);
   font-family: var(--serif);
-}
-
-.pdf-page-ph {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(100deg, #fbfaf6 30%, #f3f0e6 50%, #fbfaf6 70%);
-  background-size: 200% 100%;
-  animation: shimmer 1.4s linear infinite;
-  border-radius: 4px;
-}
-
-@keyframes shimmer {
-  to {
-    background-position: -200% 0;
-  }
 }
 
 /* 标注覆盖层（PDF） */

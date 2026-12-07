@@ -14,12 +14,11 @@ export function screenToWorld(px: number, py: number, vp: Viewport) {
 }
 
 /** 元素当前屏幕矩形 → 世界坐标矩形 */
-export function elWorldRect(el: Element, vp: Viewport) {
+export function elWorldRect(el: Element, vp: Viewport, stageRect: DOMRect) {
   const r = el.getBoundingClientRect()
-  const s = getStage().getBoundingClientRect()
   return {
-    x: (r.left - s.left - vp.x) / vp.scale,
-    y: (r.top - s.top - vp.y) / vp.scale,
+    x: (r.left - stageRect.left - vp.x) / vp.scale,
+    y: (r.top - stageRect.top - vp.y) / vp.scale,
     w: r.width / vp.scale,
     h: r.height / vp.scale,
   }

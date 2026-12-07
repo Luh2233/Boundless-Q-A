@@ -5,7 +5,7 @@
 // - apiKey 以 AES-256-GCM 加密后落盘（见 keyvault.js），旧版明文配置在读取时自动迁移。
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isValidId, safePath, InvalidIdError } from './ids.js';
@@ -22,6 +22,7 @@ const CONFIG = path.join(DATA, 'config.json');
 const SECRET = path.join(DATA, '.secret');
 const CHATGPT_SESSION = path.join(DATA, 'chatgpt.session');
 const CHATGPT_LOGIN = path.join(DATA, 'chatgpt.login');
+const configWrites = new Map();
 
 const DEFAULT_CONFIG = {
   baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
@@ -30,7 +31,18 @@ const DEFAULT_CONFIG = {
 };
 
 async function ensure() {
-  for (const d of [DATA, DOCS, UPLOADS]) await fsp.mkdir(d, { recursive: true });
+  await Promise.all([DOCS, UPLOADS].map(dir => fsp.mkdir(dir, { recursive: true })));
+}
+
+async function writeAtomically(file, content, options) {
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fsp.writeFile(temporary, content, options);
+    await fsp.rename(temporary, file);
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 const docFile = id => safePath(DOCS, id, '.json');
@@ -48,10 +60,10 @@ function secret() {
 async function writeConfig({ baseUrl, model, apiKeyEnc, mode, chatgptModel, chatgptEffort }) {
   await ensure();
   const body = { baseUrl, model, apiKeyEnc: apiKeyEnc || '', mode, chatgptModel, chatgptEffort };
-  await fsp.writeFile(CONFIG, JSON.stringify(body, null, 2), 'utf8');
+  await writeAtomically(CONFIG, JSON.stringify(body, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
-export async function getConfig() {
+async function readConfig() {
   await ensure();
   let raw = {};
   try {
@@ -78,6 +90,8 @@ export async function getConfig() {
   return { baseUrl, model, apiKey, ...prefs };
 }
 
+export const getConfig = () => queueWrite(configWrites, CONFIG, readConfig);
+
 /** 对外响应用的投影：永不回传密钥本体。 */
 export function redactConfig(cfg) {
   return {
@@ -87,23 +101,20 @@ export function redactConfig(cfg) {
 }
 
 export async function saveConfig(patch = {}) {
-  const cur = await getConfig();
-  const baseUrl = typeof patch.baseUrl === 'string' && patch.baseUrl ? patch.baseUrl : cur.baseUrl;
-  const model = typeof patch.model === 'string' && patch.model ? patch.model : cur.model;
-
-  let apiKey = cur.apiKey;
-  if (patch.clearKey) apiKey = '';
-  // 空值不覆盖已有 key（与旧行为一致）
-  else if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) apiKey = patch.apiKey.trim();
-
-  const next = {
-    baseUrl, model, apiKey,
-    mode: patch.mode ?? cur.mode,
-    chatgptModel: patch.chatgptModel ?? cur.chatgptModel,
-    chatgptEffort: patch.chatgptEffort ?? cur.chatgptEffort,
-  };
-  await writeConfig({ ...next, apiKeyEnc: encryptSecret(apiKey, await secret()) });
-  return next;
+  return queueWrite(configWrites, CONFIG, async () => {
+    const cur = await readConfig();
+    const baseUrl = typeof patch.baseUrl === 'string' && patch.baseUrl ? patch.baseUrl : cur.baseUrl;
+    const model = typeof patch.model === 'string' && patch.model ? patch.model : cur.model;
+    const apiKey = patch.clearKey ? '' : (typeof patch.apiKey === 'string' && patch.apiKey.trim()) || cur.apiKey;
+    const next = {
+      baseUrl, model, apiKey,
+      mode: patch.mode ?? cur.mode,
+      chatgptModel: patch.chatgptModel ?? cur.chatgptModel,
+      chatgptEffort: patch.chatgptEffort ?? cur.chatgptEffort,
+    };
+    await writeConfig({ ...next, apiKeyEnc: encryptSecret(apiKey, await secret()) });
+    return next;
+  });
 }
 
 async function readProtectedJson(file) {
@@ -116,14 +127,8 @@ async function readProtectedJson(file) {
 }
 
 async function writeProtectedJson(file, value) {
-  const temp = `${file}.${randomUUID()}.tmp`;
   await ensure();
-  try {
-    await fsp.writeFile(temp, encryptSecret(JSON.stringify(value), await secret()), { mode: 0o600 });
-    await fsp.rename(temp, file);
-  } finally {
-    await fsp.rm(temp, { force: true });
-  }
+  await writeAtomically(file, encryptSecret(JSON.stringify(value), await secret()), { mode: 0o600 });
 }
 
 export const readChatGPTSession = () => readProtectedJson(CHATGPT_SESSION);
@@ -135,17 +140,21 @@ export const writeChatGPTLogin = login => writeProtectedJson(CHATGPT_LOGIN, logi
 
 export async function saveUpload(id, buf) {
   await ensure();
-  await fsp.writeFile(pdfFile(id), buf);
+  await writeAtomically(pdfFile(id), buf);
 }
 
 export function uploadPath(id) {
   return pdfFile(id);
 }
 
-export async function saveDocMeta(doc) {
-  await ensure();
+export async function saveDocMeta(doc, { requireUpload = false } = {}) {
   const file = docFile(doc?.id); // 非法 ID 直接抛，不写入任何位置
-  await fsp.writeFile(file, JSON.stringify({ ...doc, updatedAt: Date.now() }, null, 2), 'utf8');
+  return queueWrite(stateWrites, doc.id, async () => {
+    await ensure();
+    if (requireUpload && !await uploadStat(doc.id)) return false;
+    await writeAtomically(file, JSON.stringify({ ...doc, updatedAt: Date.now() }), 'utf8');
+    return true;
+  });
 }
 
 export async function getDoc(id) {
@@ -157,21 +166,69 @@ export async function getDoc(id) {
   }
 }
 
-export async function findMatchingUpload(buffer) {
-  await ensure();
+const digestId = /^[a-f0-9]{64}$/;
+const legacyMatches = new Map();
+const uploadWrites = new Map();
+
+async function matchesLegacyUpload(file, buffer) {
+  try {
+    const stat = await fsp.stat(file);
+    if (!stat.isFile() || stat.size !== buffer.length) return false;
+    let offset = 0;
+    for await (const chunk of fs.createReadStream(file)) {
+      if (!chunk.equals(buffer.subarray(offset, offset + chunk.length))) return false;
+      offset += chunk.length;
+    }
+    return offset === buffer.length;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function findLegacyUpload(buffer, digest) {
   for (const file of await fsp.readdir(UPLOADS)) {
     if (!file.endsWith('.pdf')) continue;
     const id = file.slice(0, -4);
-    if (!isValidId(id)) continue;
-    try {
-      const path = pdfFile(id);
-      if ((await fsp.stat(path)).size !== buffer.length) continue;
-      if ((await fsp.readFile(path)).equals(buffer)) return id;
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+    if (!isValidId(id) || digestId.test(id)) continue;
+    const target = pdfFile(id);
+    if (await matchesLegacyUpload(target, buffer)) {
+      const stat = await uploadStat(id);
+      if (stat) {
+        legacyMatches.set(digest, { id, size: stat.size, modified: stat.mtimeMs });
+        return id;
+      }
     }
   }
   return null;
+}
+
+async function uploadStat(id) {
+  try {
+    const stat = await fsp.stat(pdfFile(id));
+    return stat.isFile() ? stat : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export async function importUpload(buffer) {
+  const digest = createHash('sha256').update(buffer).digest('hex');
+  return queueWrite(uploadWrites, digest, async () => {
+    if (await uploadStat(digest)) return { id: digest, duplicate: true };
+    const cached = legacyMatches.get(digest);
+    if (cached) {
+      const stat = await uploadStat(cached.id);
+      if (stat?.size === cached.size && stat.mtimeMs === cached.modified) return { id: cached.id, duplicate: true };
+      legacyMatches.delete(digest);
+    }
+    await ensure();
+    const legacyId = await findLegacyUpload(buffer, digest);
+    if (legacyId) return { id: legacyId, duplicate: true };
+    await writeAtomically(pdfFile(digest), buffer);
+    return { id: digest, duplicate: false };
+  });
 }
 
 export async function listDocs({ withHistory = false } = {}) {
@@ -195,41 +252,34 @@ export async function listDocs({ withHistory = false } = {}) {
 
 const stateWrites = new Map();
 
-async function queueStateWrite(id, action) {
-  const write = (stateWrites.get(id) ?? Promise.resolve()).then(action);
+async function queueWrite(queue, id, action) {
+  const write = (queue.get(id) ?? Promise.resolve()).then(action);
   const tail = write.then(() => {}, () => {});
-  stateWrites.set(id, tail);
+  queue.set(id, tail);
   try {
     return await write;
   } finally {
-    if (stateWrites.get(id) === tail) stateWrites.delete(id);
+    if (queue.get(id) === tail) queue.delete(id);
   }
 }
 
 export async function deleteDoc(id) {
   const targets = [docFile(id), stateFile(id), pdfFile(id)];
-  await queueStateWrite(id, async () => {
+  await queueWrite(stateWrites, id, async () => {
     for (const file of targets) await fsp.rm(file, { force: true });
   });
 }
 
 export async function saveState(id, state) {
   const file = stateFile(id);
-  return queueStateWrite(id, async () => {
+  return queueWrite(stateWrites, id, async () => {
     try {
       await fsp.access(docFile(id));
     } catch (error) {
       if (error.code === 'ENOENT') return false;
       throw error;
     }
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    try {
-      await fsp.writeFile(temporary, JSON.stringify({ ...state, savedAt: Date.now() }), 'utf8');
-      await fsp.rename(temporary, file);
-    } catch (error) {
-      await fsp.rm(temporary, { force: true }).catch(() => {});
-      throw error;
-    }
+    await writeAtomically(file, JSON.stringify({ ...state, savedAt: Date.now() }), 'utf8');
     return true;
   });
 }

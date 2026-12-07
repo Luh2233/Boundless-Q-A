@@ -110,7 +110,7 @@ function readNodes(cards: Card[], marks: ReadonlyMap<string, Mark>, previous: Kn
       parentTitle: parent?.title ?? (sameParent ? old?.parentTitle : undefined),
       parentContent: parent?.content.slice(0, 4500) ?? (sameParent ? old?.parentContent : undefined),
       content: card.content,
-      followups: card.followups.filter(entry => !entry.pending).map(({ q, a }) => ({ q, a })),
+      followups: card.followups.filter(entry => !entry.pending && !entry.failed).map(({ q, a }) => ({ q, a })),
       points: '',
     }
     if (old) {

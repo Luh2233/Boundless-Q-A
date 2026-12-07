@@ -1,15 +1,26 @@
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { useStore } from '../store'
 import { GridBackground } from './GridBackground'
 import { EdgeLayer } from './EdgeLayer'
 import { PdfNode } from '../pdf/PdfNode'
 import { ExplanationCard } from '../cards/ExplanationCard'
+import { dragPointer } from './pointerDrag'
+
+const CanvasContent = memo(function CanvasContent({ scope, docId }: { scope: string; docId?: string }) {
+  const cards = useStore(s => s.cards)
+  return <>
+    <GridBackground />
+    <EdgeLayer key={scope} />
+    {docId && <PdfNode key={docId} />}
+    <div key={'closing-' + scope} className="closing-cards" inert aria-hidden="true" />
+    {Object.values(cards).map(card => <ExplanationCard key={scope + '-' + card.id} card={card} />)}
+  </>
+})
 
 /** 无限画布：世界容器 + 平移缩放手势 */
 export function CanvasStage() {
   const stageRef = useRef<HTMLDivElement>(null)
   const viewport = useStore(s => s.viewport)
-  const cards = useStore(s => s.cards)
   const doc = useStore(s => s.doc)
   const conversationId = useStore(s => s.conversationId)
   const scope = doc?.id ?? conversationId
@@ -60,13 +71,16 @@ export function CanvasStage() {
       stageRef.current?.classList.add('space-pan')
     }
     const up = (e: KeyboardEvent) => {
-      if (e.code === 'Space') stageRef.current?.classList.remove('space-pan')
+      if (e.code === 'Space') reset()
     }
+    const reset = () => stageRef.current?.classList.remove('space-pan')
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
+    window.addEventListener('blur', reset)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', reset)
     }
   }, [])
 
@@ -78,20 +92,10 @@ export function CanvasStage() {
     const target = e.target as HTMLElement
     // 点击落在 stage 本体（空白）或点阵背景上才算空白；卡片/文档/连线各归其交互
     const onEmpty = e.target === el || target.dataset?.stageBg === '1' || target.classList?.contains('world')
-    if (!(onEmpty || e.button === 1 || stage)) return
+    if (!e.isPrimary || (e.button !== 1 && (e.button !== 0 || !(onEmpty || stage)))) return
     e.preventDefault()
-    const sx = e.clientX
-    const sy = e.clientY
-    const v0 = { ...useStore.getState().viewport }
-    const move = (ev: PointerEvent) => {
-      useStore.getState().setViewport({ x: v0.x + (ev.clientX - sx), y: v0.y + (ev.clientY - sy), scale: v0.scale })
-    }
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    const { x, y, scale } = useStore.getState().viewport
+    dragPointer(e, (dx, dy) => useStore.getState().setViewport({ x: x + dx, y: y + dy, scale }))
   }
 
   return (
@@ -107,13 +111,7 @@ export function CanvasStage() {
           transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})`,
         }}
       >
-        <GridBackground />
-        <EdgeLayer key={'edges-' + scope} />
-        {doc && <PdfNode key={doc.id} />}
-        <div key={'closing-' + scope} className="closing-cards" inert aria-hidden="true" />
-        {Object.values(cards).map(c => (
-          <ExplanationCard key={scope + '-' + c.id} card={c} />
-        ))}
+        <CanvasContent scope={scope} docId={doc?.id} />
       </div>
     </div>
   )

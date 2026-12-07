@@ -73,11 +73,45 @@ test('删除文档同时清掉状态与 PDF 原件', async () => {
 
   const deletion = store.deleteDoc(other);
   const lateSave = store.saveState(other, { cardSeq: 2 });
+  const lateMetadata = store.saveDocMeta({ id: other, title: '迟到的保存', pages: [] }, { requireUpload: true });
   await deletion;
   assert.equal(await lateSave, false);
+  assert.equal(await lateMetadata, false);
   assert.equal(await store.getDoc(other), null);
   assert.equal(await store.getState(other), null);
   assert.equal((await store.listDocs()).some(d => d.id === other), false);
+});
+
+test('并发导入同一 PDF 共用同一个原件，删除后可重新导入', async () => {
+  const bytes = Buffer.from('%PDF-1.4 并发导入');
+  const [first, second] = await Promise.all([store.importUpload(bytes), store.importUpload(bytes)]);
+  assert.equal(first.duplicate, false);
+  assert.deepEqual(second, { id: first.id, duplicate: true });
+  assert.deepEqual(await fsp.readFile(store.uploadPath(first.id)), bytes);
+  await store.deleteDoc(first.id);
+  assert.deepEqual(await store.importUpload(bytes), first);
+});
+
+test('旧 PDF 再次导入仍使用原 ID，缓存不会复用已被替换的文件', async () => {
+  const id = 'preexisting-pdf';
+  const original = Buffer.from('%PDF-1.4 preexisting');
+  await store.saveUpload(id, original);
+  const legacy = { id, duplicate: true };
+  assert.deepEqual(await store.importUpload(original), legacy);
+  assert.deepEqual(await store.importUpload(original), legacy);
+  await store.saveUpload(id, Buffer.from('%PDF-1.4 replacement'));
+  const modified = new Date(Date.now() + 10000);
+  await fsp.utimes(store.uploadPath(id), modified, modified);
+  const result = await store.importUpload(original);
+  assert.notEqual(result.id, id);
+  assert.equal(result.duplicate, false);
+});
+
+test('同时保存模型和供应商地址不会丢失任一项设置', async () => {
+  await Promise.all([store.saveConfig({ model: 'new-model' }), store.saveConfig({ baseUrl: 'https://example.test/v1' })]);
+  const config = await store.getConfig();
+  assert.equal(config.model, 'new-model');
+  assert.equal(config.baseUrl, 'https://example.test/v1');
 });
 
 test('API Key 加密落盘：文件里不出现明文', async () => {

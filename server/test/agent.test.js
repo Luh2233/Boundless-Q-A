@@ -117,6 +117,12 @@ test('docContext: 超长论文只保留选段页±1、首尾页，其余给开�
   assert.ok(text.includes('【第10页】'));
 });
 
+test('docContext: 页数很大时限制上下文，同时保留命中页、相邻页和首尾页', () => {
+  const text = docContext(makeDoc(3000, 200), 782);
+  for (const page of [1, 781, 782, 783, 3000]) assert.ok(text.includes(`【第${page}页】`));
+  assert.ok(text.length < 12000);
+});
+
 /* ---------------- 提示词组装 ---------------- */
 
 test('buildExplainMessages: 缺选段直接拒绝', () => {

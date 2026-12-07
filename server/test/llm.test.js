@@ -43,6 +43,16 @@ test('正常流：按行解析出 delta，[DONE] 后停止', async () => {
   assert.equal(text, '你好世界');
 });
 
+test('收到 [DONE] 后释放仍然开启的流', async () => {
+  let cancelled = false;
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(enc.encode('data: [DONE]\n\n')); },
+    cancel() { cancelled = true; },
+  });
+  await withFetch(async () => new Response(body), () => collect(chatStream(base)));
+  assert.ok(cancelled);
+});
+
 test('SSE 行被切断在任意位置也能正确拼接', async () => {
   const chunks = [
     'data: {"choices":[{"delta":{"conten',

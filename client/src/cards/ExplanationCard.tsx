@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type { Card } from '../types'
 import { useStore } from '../store'
 import { CardBody } from './CardBody'
 import { activeKnowledgeMapId, useLibrary } from '../knowledge/library'
 import { animateBranchClose } from './animateBranchClose'
+import { dragPointer } from '../canvas/pointerDrag'
 
 const resizeHandles = [
   ['left', -1, 0], ['right', 1, 0], ['top', 0, -1], ['bottom', 0, 1],
@@ -12,7 +13,7 @@ const resizeHandles = [
 ] as const
 
 /** 讲解卡片：头部=拖拽柄，正文=可选区（划词再讲解），Ctrl+滚轮=卡片自身缩放 */
-export function ExplanationCard({ card }: { card: Card }) {
+export const ExplanationCard = memo(function ExplanationCard({ card }: { card: Card }) {
   const setHover = useStore(s => s.setHover)
   const moveCard = useStore(s => s.moveCard)
   const resizeCard = useStore(s => s.resizeCard)
@@ -20,67 +21,40 @@ export function ExplanationCard({ card }: { card: Card }) {
   const followup = useStore(s => s.followup)
   const deleteCard = useStore(s => s.deleteCard)
   const locateMark = useStore(s => s.locateMark)
-  const cardMenuFor = useStore(s => s.cardMenuFor)
+  const menuOpen = useStore(s => s.cardMenuFor === card.id)
   const setCardMenuFor = useStore(s => s.setCardMenuFor)
   const [dragging, setDragging] = useState(false)
   const bumpEdges = useStore(s => s.bumpEdges)
   const [q, setQ] = useState('')
   const active = useStore(s => s.activeCardId === card.id)
-  const menuOpen = cardMenuFor === card.id
 
   const onHeadDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return
+    if (!e.isPrimary || e.button !== 0) return
     if ((e.target as HTMLElement).closest('button') || e.currentTarget.closest('.space-pan')) return
     e.stopPropagation()
     document.getSelection()?.removeAllRanges()
     e.preventDefault()
     setDragging(true)
-    const sx = e.clientX
-    const sy = e.clientY
-    const v0 = { ...useStore.getState().viewport }
-    const p0 = { x: card.x, y: card.y }
-    const move = (ev: PointerEvent) => {
-      moveCard(card.id, p0.x + (ev.clientX - sx) / v0.scale, p0.y + (ev.clientY - sy) / v0.scale)
-    }
-    const up = () => {
-      setDragging(false)
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      window.removeEventListener('pointercancel', up)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-    window.addEventListener('pointercancel', up)
+    const { scale } = useStore.getState().viewport
+    dragPointer(e, (dx, dy) => moveCard(card.id, card.x + dx / scale, card.y + dy / scale), () => setDragging(false))
   }
 
   const onResizeDown = (e: React.PointerEvent<HTMLDivElement>, horizontal: number, vertical: number) => {
     const root = rootRef.current
-    if (!root || e.button !== 0) return
+    if (!root || !e.isPrimary || e.button !== 0 || e.currentTarget.closest('.space-pan')) return
     e.preventDefault()
     e.stopPropagation()
     document.getSelection()?.removeAllRanges()
     useStore.getState().setSelectionToolbar(null)
 
-    const handle = e.currentTarget
-    const { clientX, clientY, pointerId } = e
     const { scale } = useStore.getState().viewport
     const initialHeight = root.getBoundingClientRect().height / scale
-    handle.setPointerCapture(pointerId)
-    const move = (event: PointerEvent) => {
-      if (event.pointerId !== pointerId) return
-      resizeCard(card.id, {
-        width: horizontal ? card.width + horizontal * (event.clientX - clientX) / scale : undefined,
-        height: vertical ? initialHeight + vertical * (event.clientY - clientY) / scale : undefined,
-        fixedRight: horizontal < 0 ? card.x + card.width : undefined,
-        fixedBottom: vertical < 0 ? card.y + initialHeight : undefined,
-      })
-    }
-    const stop = () => {
-      handle.removeEventListener('pointermove', move)
-      handle.removeEventListener('lostpointercapture', stop)
-    }
-    handle.addEventListener('pointermove', move)
-    handle.addEventListener('lostpointercapture', stop)
+    dragPointer(e, (dx, dy) => resizeCard(card.id, {
+      width: horizontal ? card.width + horizontal * dx / scale : undefined,
+      height: vertical ? initialHeight + vertical * dy / scale : undefined,
+      fixedRight: horizontal < 0 ? card.x + card.width : undefined,
+      fixedBottom: vertical < 0 ? card.y + initialHeight : undefined,
+    }))
   }
 
   /* 卡片独立缩放：原生捕获监听（React 合成滚轮在 root 委托，晚于 stage 的原生监听，
@@ -202,4 +176,4 @@ export function ExplanationCard({ card }: { card: Card }) {
       ))}
     </div>
   )
-}
+})

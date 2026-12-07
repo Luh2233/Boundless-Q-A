@@ -9,7 +9,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
     const t = await res.text().catch(() => '')
     let message = ''
     try { message = JSON.parse(t).error || '' } catch { /* 非 JSON 响应 */ }
-    throw new Error(message || t.slice(0, 200) || `请求失败 ${res.status}`)
+    throw Object.assign(new Error(message || t.slice(0, 200) || `请求失败 ${res.status}`), { status: res.status })
   }
   return res.json()
 }
@@ -99,30 +99,29 @@ async function readSSE(url: string, body: unknown, cbs: StreamCbs, onMemo?: (m: 
     fail(t.slice(0, 200) || `请求失败 ${res.status}`)
     return
   }
+  const reader = res.body.getReader()
   try {
-    const reader = res.body.getReader()
     const dec = new TextDecoder()
     let buf = ''
-    while (true) {
+    while (!finished) {
       const { done, value } = await reader.read()
       if (done) break
       buf += dec.decode(value, { stream: true })
       let i: number
-      while ((i = buf.indexOf('\n')) >= 0) {
+      while (!finished && (i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim()
         buf = buf.slice(i + 1)
         if (!line.startsWith('data:')) continue
         const data = line.slice(5).trim()
         if (!data) continue
-        try {
-          const ev = JSON.parse(data)
-          if (ev.type === 'delta' && ev.text && !finished) cbs.onDelta(ev.text)
-          else if (ev.type === 'memo' && onMemo && !finished) onMemo(ev.memo as CardMemo)
-          else if (ev.type === 'done') {
-            if (!finished) { finished = true; cbs.onDone?.() }
-          }
-          else if (ev.type === 'error') fail(ev.message || '生成失败')
-        } catch { /* 忽略坏帧 */ }
+        let ev
+        try { ev = JSON.parse(data) } catch { continue }
+        if (ev?.type === 'delta' && typeof ev.text === 'string') cbs.onDelta(ev.text)
+        else if (ev?.type === 'memo') onMemo?.(ev.memo as CardMemo)
+        else if (ev?.type === 'done') {
+          finished = true
+          cbs.onDone?.()
+        } else if (ev?.type === 'error') fail(ev.message || '生成失败')
       }
     }
     if (!finished) {
@@ -130,6 +129,9 @@ async function readSSE(url: string, body: unknown, cbs: StreamCbs, onMemo?: (m: 
     }
   } catch (e) {
     fail(`连接中断：${String((e as Error).message || e)}`)
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }
 

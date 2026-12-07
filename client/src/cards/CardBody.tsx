@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import type { Card } from '../types'
+import { useShallow } from 'zustand/react/shallow'
+import type { Card, Mark } from '../types'
 import { useStore } from '../store'
 import { Markdown } from './Markdown'
 import { findRangeByText, wrapRangeWithMark } from '../marks/wrapRange'
@@ -7,39 +8,31 @@ import { findRangeByText, wrapRangeWithMark } from '../marks/wrapRange'
 /** 卡片正文：主讲解 + 追问记录；DOM 稳定以保住内联标注 */
 export function CardBody({ card }: { card: Card }) {
   const bodyRef = useRef<HTMLDivElement>(null)
-  const cards = useStore(s => s.cards)
-  const related = card.memo?.related.filter(id => cards[String(id)]) ?? []
+  const related = useStore(useShallow(s => card.memo?.related.filter(id => s.cards[String(id)]) ?? []))
   const done = card.status === 'done'
 
   /* 主讲解渲染完成后：恢复（重载后的）本卡片内容上的标注 */
   useEffect(() => {
-    if (card.status !== 'done' || !bodyRef.current) return
+    const body = bodyRef.current
+    if (card.status !== 'done' || !body) return
     const st = useStore.getState()
     const todo = Object.values(st.marks).filter(
       m => m.kind === 'card' && m.ownerCardId === card.id && !m.applied,
     )
     if (!todo.length) return
-    const updates: Record<string, Partial<typeof todo[number]>> = {}
+    const updates: Record<string, Mark> = {}
     for (const m of todo) {
-      const range = findRangeByText(bodyRef.current, m.text)
-      if (range) {
-        const el = wrapRangeWithMark(range, m.id, m.depth)
-        updates[m.id] = { applied: true, dangling: !el }
-      } else {
-        updates[m.id] = { applied: true, dangling: true }
-      }
+      const range = findRangeByText(body, m.text)
+      const anchor = range && wrapRangeWithMark(range, m.id, m.depth)
+      updates[m.id] = { ...m, applied: true, dangling: !anchor }
     }
-    useStore.setState(s => {
-      const marks = { ...s.marks }
-      for (const [id, patch] of Object.entries(updates)) marks[id] = { ...marks[id], ...patch } as any
-      return { marks, edgesVersion: s.edgesVersion + 1 }
-    })
+    useStore.setState(s => ({ marks: { ...s.marks, ...updates }, edgesVersion: s.edgesVersion + 1 }))
   }, [card.status, card.id])
 
   const hasPendingFollowup = card.followups.some(f => f.pending)
   useEffect(() => {
     const body = bodyRef.current
-    const scroller = body?.parentElement
+    const scroller = body?.closest<HTMLElement>('.card-body-wrap')
     if (!hasPendingFollowup || !body || !scroller) return
     const showFollowup = () => { scroller.scrollTop = scroller.scrollHeight }
     showFollowup()

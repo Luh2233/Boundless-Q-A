@@ -1,10 +1,12 @@
 import { PDF_MAX_HEIGHT, PDF_MIN_HEIGHT, pdfViewerHeight, useStore } from '../store'
 import { PdfPage } from './PdfPage'
+import type { Mark, PdfMarkPage } from '../types'
 import { bindPdfSelection } from './pdfPointerSelection'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { dragPointer } from '../canvas/pointerDrag'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 /** 画布上的 PDF 文档节点：标题栏（拖拽柄）+ 逐页渲染 */
-export function PdfNode() {
+export const PdfNode = memo(function PdfNode() {
   const doc = useStore(s => s.doc)
   const pdfNode = useStore(s => s.pdfNode)
   const ratio = useStore(s => s.pdfPageRatio)
@@ -17,10 +19,24 @@ export function PdfNode() {
   const movePdfNode = useStore(s => s.movePdfNode)
   const numPages = doc?.pages.length ?? 0
   const reader = useRef<HTMLDivElement>(null)
+  const jumpedTo = useRef<{ page: number; scrollTop: number } | null>(null)
   const [currentPage, setCurrentPage] = useState(1)
   const [pageInput, setPageInput] = useState<string | null>(null)
   const savePdfScroll = useStore(s => s.savePdfScroll)
   const dismiss = useStore(s => s.setSelectionToolbar)
+  const marks = useStore(s => s.marks)
+  const marksByPage = useMemo(() => {
+    const grouped = new Map<number, { mark: Mark; group: PdfMarkPage }[]>()
+    for (const mark of Object.values(marks)) {
+      for (const group of mark.pages ?? []) {
+        const entries = grouped.get(group.page) ?? []
+        entries.push({ mark, group })
+        grouped.set(group.page, entries)
+      }
+    }
+    return grouped
+  }, [marks])
+  const [visibility, setVisibility] = useState({ nearby: new Set<number>(), visited: new Set<number>() })
   useLayoutEffect(() => {
     if (reader.current) reader.current.scrollTop = useStore.getState().pdfNode.scrollTop ?? 0
   }, [doc?.id])
@@ -38,7 +54,10 @@ export function PdfNode() {
     const element = reader.current
     const position = anchor.current
     const page = position && element?.children[position.index] as HTMLElement | undefined
-    if (element && position && page) element.scrollTop = page.offsetTop - 12 + page.offsetHeight * position.fraction
+    if (element && position && page) {
+      element.scrollTop = page.offsetTop - 12 + page.offsetHeight * position.fraction
+      anchor.current = null
+    }
   }, [pageWidth])
 
   const [dragging, setDragging] = useState(false)
@@ -51,7 +70,24 @@ export function PdfNode() {
     }
     element.addEventListener('wheel', wheel)
     const unbindSelection = bindPdfSelection(element)
+    const observer = new IntersectionObserver(entries => {
+      setVisibility(previous => {
+        const nearby = new Set(previous.nearby)
+        const visited = new Set(previous.visited)
+        for (const { target, isIntersecting } of entries) {
+          const page = Number((target as HTMLElement).dataset.pageIndex)
+          if (isIntersecting) {
+            nearby.add(page)
+            visited.add(page)
+          } else nearby.delete(page)
+        }
+        return nearby.size === previous.nearby.size && [...nearby].every(page => previous.nearby.has(page))
+          ? previous : { nearby, visited }
+      })
+    }, { root: element, rootMargin: '700px' })
+    Array.from(element.children).forEach(page => observer.observe(page))
     return () => {
+      observer.disconnect()
       unbindSelection()
       element.removeEventListener('wheel', wheel)
     }
@@ -69,23 +105,11 @@ export function PdfNode() {
   }
 
   const dragResize = (event: React.PointerEvent<HTMLDivElement>, resize: (dx: number, dy: number) => void) => {
-    if (event.button !== 0) return
+    if (!event.isPrimary || event.button !== 0 || event.currentTarget.closest('.space-pan')) return
     event.preventDefault()
     event.stopPropagation()
-    const handle = event.currentTarget
-    const { clientX, clientY, pointerId } = event
     const scale = useStore.getState().viewport.scale
-    const move = (e: PointerEvent) => {
-      if (e.pointerId !== pointerId) return
-      resize((e.clientX - clientX) / scale, (e.clientY - clientY) / scale)
-    }
-    const end = () => {
-      handle.removeEventListener('pointermove', move)
-      handle.removeEventListener('lostpointercapture', end)
-    }
-    handle.setPointerCapture(pointerId)
-    handle.addEventListener('pointermove', move)
-    handle.addEventListener('lostpointercapture', end)
+    dragPointer(event, (dx, dy) => resize(dx / scale, dy / scale))
   }
 
   const resizeFromCorner = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -100,7 +124,10 @@ export function PdfNode() {
     if (!element || !Number.isInteger(value) || !raw.trim()) return
     const target = Math.max(1, Math.min(numPages, value))
     const page = element.children[target - 1] as HTMLElement | undefined
-    if (page) element.scrollTop = page.offsetTop - 12
+    if (page) {
+      element.scrollTop = page.offsetTop - 12
+      jumpedTo.current = { page: target, scrollTop: element.scrollTop }
+    }
     setCurrentPage(target)
   }
 
@@ -115,29 +142,20 @@ export function PdfNode() {
       if ((element.children[middle] as HTMLElement).offsetTop <= y) first = middle
       else last = middle - 1
     }
-    setCurrentPage(first + 1)
+    const jump = jumpedTo.current
+    if (jump?.scrollTop !== element.scrollTop) jumpedTo.current = null
+    setCurrentPage(jumpedTo.current?.page ?? first + 1)
     dismiss(null)
     savePdfScroll(element.scrollTop)
   }
 
   const onHeaderDown = (e: React.PointerEvent) => {
-    if (e.button !== 0 || (e.target as Element).closest('form, button')) return
+    if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest('form, button, .space-pan')) return
     e.preventDefault()
+    e.stopPropagation()
     setDragging(true)
-    const sx = e.clientX
-    const sy = e.clientY
-    const v0 = { ...useStore.getState().viewport }
-    const p0 = { ...useStore.getState().pdfNode }
-    const move = (ev: PointerEvent) => {
-      movePdfNode(p0.x + (ev.clientX - sx) / v0.scale, p0.y + (ev.clientY - sy) / v0.scale)
-    }
-    const up = () => {
-      setDragging(false)
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    const { scale } = useStore.getState().viewport
+    dragPointer(e, (dx, dy) => movePdfNode(pdfNode.x + dx / scale, pdfNode.y + dy / scale), () => setDragging(false))
   }
 
   return (
@@ -164,7 +182,8 @@ export function PdfNode() {
       </div>
       <div className="pdf-pages" ref={reader} onScroll={onScroll} tabIndex={0} aria-label="PDF 阅读区">
         {Array.from({ length: numPages }, (_, i) => (
-          <PdfPage key={i} pageIndex={i} pageWidth={pageWidth} fallbackRatio={ratio} />
+          <PdfPage key={i} pageIndex={i} pageWidth={pageWidth} fallbackRatio={ratio} marks={marksByPage.get(i + 1)}
+            visible={visibility.nearby.has(i + 1)} visited={visibility.visited.has(i + 1)} />
         ))}
       </div>
       <div className="pdf-resize" title="拖动缩放 PDF" onPointerDown={resizeFromCorner} />
@@ -187,4 +206,4 @@ export function PdfNode() {
       })}
     </div>
   )
-}
+})
