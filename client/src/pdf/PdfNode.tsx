@@ -93,6 +93,12 @@ export const PdfNode = memo(function PdfNode() {
     }
   }, [doc?.id])
 
+  // Scrolling, dragging, and editing the page number do not change page elements.
+  const pages = useMemo(() => Array.from({ length: numPages }, (_, i) => (
+    <PdfPage key={i} pageIndex={i} pageWidth={pageWidth} fallbackRatio={ratio} marks={marksByPage.get(i + 1)}
+      visible={visibility.nearby.has(i + 1)} visited={visibility.visited.has(i + 1)} />
+  )), [numPages, pageWidth, ratio, marksByPage, visibility])
+
   if (!doc) return null
 
   const zoom = (width: number) => {
@@ -181,10 +187,7 @@ export const PdfNode = memo(function PdfNode() {
         </div>
       </div>
       <div className="pdf-pages" ref={reader} onScroll={onScroll} tabIndex={0} aria-label="PDF 阅读区">
-        {Array.from({ length: numPages }, (_, i) => (
-          <PdfPage key={i} pageIndex={i} pageWidth={pageWidth} fallbackRatio={ratio} marks={marksByPage.get(i + 1)}
-            visible={visibility.nearby.has(i + 1)} visited={visibility.visited.has(i + 1)} />
-        ))}
+        {pages}
       </div>
       <div className="pdf-resize" title="拖动缩放 PDF" onPointerDown={resizeFromCorner} />
       {(['top', 'bottom'] as const).map(edge => {

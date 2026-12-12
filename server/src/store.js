@@ -39,6 +39,7 @@ async function writeAtomically(file, content, options) {
   try {
     await fsp.writeFile(temporary, content, options);
     await fsp.rename(temporary, file);
+    invalidate(file);
   } catch (error) {
     await fsp.rm(temporary, { force: true }).catch(() => {});
     throw error;
@@ -157,10 +158,31 @@ export async function saveDocMeta(doc, { requireUpload = false } = {}) {
   });
 }
 
+// Reuse only the most recent paper across follow-ups. The HTTP layer only reads it.
+let lastPaper;
+const listingCache = new Map();
+function invalidate(file) {
+  listingCache.delete(file);
+  if (lastPaper?.file === file) lastPaper = undefined;
+}
+
+function stampOf(stat) {
+  return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
 export async function getDoc(id) {
   const file = docFile(id); // 非法 ID 抛 InvalidIdError，交由路由转 400
   try {
-    return JSON.parse(await fsp.readFile(file, 'utf8'));
+    const stat = await fsp.stat(file, { bigint: true });
+    const stamp = stampOf(stat);
+    if (lastPaper?.file === file && lastPaper.stamp === stamp) return lastPaper.doc;
+    const doc = JSON.parse(await fsp.readFile(file, 'utf8'));
+    if (stat.size <= 16 * 1024 * 1024 && Array.isArray(doc?.pages)) {
+      doc.pages.forEach(Object.freeze);
+      Object.freeze(doc.pages);
+      lastPaper = { file, stamp, doc: Object.freeze(doc) };
+    }
+    return doc;
   } catch {
     return null;
   }
@@ -170,34 +192,28 @@ const digestId = /^[a-f0-9]{64}$/;
 const legacyMatches = new Map();
 const uploadWrites = new Map();
 
-async function matchesLegacyUpload(file, buffer) {
-  try {
-    const stat = await fsp.stat(file);
-    if (!stat.isFile() || stat.size !== buffer.length) return false;
-    let offset = 0;
-    for await (const chunk of fs.createReadStream(file)) {
-      if (!chunk.equals(buffer.subarray(offset, offset + chunk.length))) return false;
-      offset += chunk.length;
-    }
-    return offset === buffer.length;
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
 async function findLegacyUpload(buffer, digest) {
   for (const file of await fsp.readdir(UPLOADS)) {
     if (!file.endsWith('.pdf')) continue;
     const id = file.slice(0, -4);
     if (!isValidId(id) || digestId.test(id)) continue;
-    const target = pdfFile(id);
-    if (await matchesLegacyUpload(target, buffer)) {
-      const stat = await uploadStat(id);
-      if (stat) {
-        legacyMatches.set(digest, { id, size: stat.size, modified: stat.mtimeMs });
-        return id;
+    const before = await uploadStat(id);
+    if (before?.size !== BigInt(buffer.length)) continue;
+    let offset = 0;
+    try {
+      for await (const chunk of fs.createReadStream(pdfFile(id))) {
+        if (!chunk.equals(buffer.subarray(offset, offset + chunk.length))) break;
+        offset += chunk.length;
       }
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (offset !== buffer.length) continue;
+    const after = await uploadStat(id);
+    if (after && stampOf(before) === stampOf(after)) {
+      legacyMatches.set(digest, { id, stamp: stampOf(after) });
+      return id;
     }
   }
   return null;
@@ -205,7 +221,7 @@ async function findLegacyUpload(buffer, digest) {
 
 async function uploadStat(id) {
   try {
-    const stat = await fsp.stat(pdfFile(id));
+    const stat = await fsp.stat(pdfFile(id), { bigint: true });
     return stat.isFile() ? stat : null;
   } catch (error) {
     if (error.code === 'ENOENT') return null;
@@ -220,7 +236,7 @@ export async function importUpload(buffer) {
     const cached = legacyMatches.get(digest);
     if (cached) {
       const stat = await uploadStat(cached.id);
-      if (stat?.size === cached.size && stat.mtimeMs === cached.modified) return { id: cached.id, duplicate: true };
+      if (stat && stampOf(stat) === cached.stamp) return { id: cached.id, duplicate: true };
       legacyMatches.delete(digest);
     }
     await ensure();
@@ -231,23 +247,49 @@ export async function importUpload(buffer) {
   });
 }
 
+// Keep only the fields used by the menus. A state save must not invalidate the paper.
+async function listingFields(file, project) {
+  const stamp = stampOf(await fsp.stat(file, { bigint: true }));
+  const cached = listingCache.get(file);
+  if (cached?.stamp === stamp) return cached.value;
+  const value = project(JSON.parse(await fsp.readFile(file, 'utf8')));
+  listingCache.set(file, { stamp, value });
+  return value;
+}
+
+async function listEntry(id, withHistory) {
+  await stateWrites.get(id);
+  try {
+    const state = withHistory && await listingFields(stateFile(id), s => ({
+      hasCards: !!s?.cards?.length, savedAt: s?.savedAt,
+    }));
+    if (withHistory && !state.hasCards) return;
+    const doc = await listingFields(docFile(id), d => ({
+      id: d.id, title: d.title, numPages: d.pages?.length || 0, updatedAt: d.updatedAt || 0,
+    }));
+    return { ...doc, updatedAt: state?.savedAt || doc.updatedAt };
+  } catch { /* 文件已删除、无历史或损坏，跳过这一项 */ }
+}
+
 export async function listDocs({ withHistory = false } = {}) {
-  await ensure();
-  const files = (await fsp.readdir(DOCS)).filter(f => f.endsWith('.json') && !f.endsWith('.state.json'));
+  const files = await fsp.readdir(DOCS).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const names = new Set(files);
+  const ids = files.filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)).filter(id =>
+    isValidId(id) && (!withHistory || names.has(id + '.state.json') || stateWrites.has(id)));
   const docs = [];
-  for (const f of files) {
-    // 目录里可能残留非本系统命名的文件，逐个过白名单
-    const id = f.slice(0, -'.json'.length);
-    if (!isValidId(id)) continue;
-    try {
-      const d = JSON.parse(await fsp.readFile(path.join(DOCS, f), 'utf8'));
-      const state = withHistory ? await getState(id) : null;
-      if (withHistory && !state?.cards?.length) continue;
-      docs.push({ id: d.id, title: d.title, numPages: d.pages?.length || 0, updatedAt: state?.savedAt || d.updatedAt || 0 });
-    } catch { /* 跳过坏文件 */ }
+  // Bound simultaneous full-text reads on a cold start. Preserve directory order on ties.
+  let cursor = 0;
+  async function worker() {
+    while (cursor < ids.length) {
+      const index = cursor++;
+      docs[index] = await listEntry(ids[index], withHistory);
+    }
   }
-  docs.sort((a, b) => b.updatedAt - a.updatedAt);
-  return docs;
+  await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+  return docs.filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 const stateWrites = new Map();
@@ -266,7 +308,10 @@ async function queueWrite(queue, id, action) {
 export async function deleteDoc(id) {
   const targets = [docFile(id), stateFile(id), pdfFile(id)];
   await queueWrite(stateWrites, id, async () => {
-    for (const file of targets) await fsp.rm(file, { force: true });
+    for (const file of targets) {
+      await fsp.rm(file, { force: true });
+      invalidate(file);
+    }
   });
 }
 

@@ -10,21 +10,25 @@ export function TopBar() {
   const conversationId = useStore(s => s.conversationId)
   const switchConversation = useStore(s => s.switchConversation)
   const deleteConversation = useStore(s => s.deleteConversation)
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const [menu, setMenu] = useState<'history' | 'docs' | null>(null)
+  const historyOpen = menu === 'history'
+  const menuOpen = menu === 'docs'
+  const menuRef = useRef<HTMLDivElement>(null)
   const historyRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!historyOpen) return
+    if (!menu) return
+    const active = menu === 'history' ? historyRef : menuRef
     const close = (event: PointerEvent) => {
-      if (!historyRef.current?.contains(event.target as Node)) setHistoryOpen(false)
+      if (!active.current?.contains(event.target as Node)) setMenu(null)
     }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setHistoryOpen(false) }
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenu(null) }
     document.addEventListener('pointerdown', close)
     document.addEventListener('keydown', escape)
     return () => {
       document.removeEventListener('pointerdown', close)
       document.removeEventListener('keydown', escape)
     }
-  }, [historyOpen])
+  }, [menu])
   const setSettingsOpen = useStore(s => s.setSettingsOpen)
   const setHelpOpen = useStore(s => s.setHelpOpen)
   const openDoc = useStore(s => s.openDoc)
@@ -32,7 +36,7 @@ export function TopBar() {
   const importFile = useStore(s => s.importFile)
   const [docs, setDocs] = useState<{ id: string; title: string; numPages: number }[]>([])
   const [docHistory, setDocHistory] = useState<typeof docs>([])
-  const hasDocCards = useStore(s => Object.keys(s.cards).length > 0)
+  const hasDocCards = useStore(s => historyOpen && !!s.doc && Object.keys(s.cards).length > 0)
   const visibleDocHistory = doc
     ? [
       ...(hasDocCards ? [{ id: doc.id, title: doc.title, numPages: doc.pages.length }] : []),
@@ -40,35 +44,27 @@ export function TopBar() {
     ]
     : docHistory
 
-  useEffect(() => {
-    if (!historyOpen) return
-    let cancelled = false
-    api.listDocs(true).then(items => { if (!cancelled) setDocHistory(items) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [historyOpen, doc?.id])
-
-  const [menuOpen, setMenuOpen] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-
+  const [listStatus, setListStatus] = useState('')
+  const toggleMenu = (next: 'docs' | 'history') => {
+    setListStatus('正在读取…')
+    setMenu(menu === next ? null : next)
+  }
   useEffect(() => {
-    api.listDocs().then(setDocs).catch(() => {})
-  }, [doc?.id])
-
-  useEffect(() => {
-    if (!menuOpen) return
-    const close = (e: MouseEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false)
-    }
-    setTimeout(() => document.addEventListener('mousedown', close), 0)
-    return () => document.removeEventListener('mousedown', close)
-  }, [menuOpen])
+    if (!menu) return
+    let cancelled = false
+    const update = menu === 'history' ? setDocHistory : setDocs
+    api.listDocs(menu === 'history').then(items => {
+      if (!cancelled) { update(items); setListStatus('') }
+    }).catch(() => { if (!cancelled) setListStatus('读取失败，请重新打开菜单。') })
+    return () => { cancelled = true }
+  }, [menu, doc?.id])
 
   const pickFile = (f: File | undefined) => {
     if (!f) return
     if (!/\.pdf$/i.test(f.name)) { useStore.getState().setToast('请选择 PDF 文件', 'error'); return }
     importFile(f)
-    setMenuOpen(false)
+    setMenu(null)
   }
 
   const brand = (
@@ -92,16 +88,16 @@ export function TopBar() {
       <div className="topbar-right">
         <button className="pill-btn" onClick={() => useLibrary.getState().setOpen(true)}>知识库</button>
         <div className="dropdown" ref={historyRef}>
-          <button className="pill-btn" aria-expanded={historyOpen} onClick={() => { setHistoryOpen(v => !v); setMenuOpen(false) }}>对话</button>
+          <button className="pill-btn" aria-expanded={historyOpen} onClick={() => toggleMenu('history')}>对话</button>
           {historyOpen && (
             <div className="dropdown-menu conversation-menu">
-              <button className="dropdown-item primary" onClick={() => { switchConversation(); setHistoryOpen(false) }}>新建对话</button>
+              <button className="dropdown-item primary" onClick={() => { switchConversation(); setMenu(null) }}>新建对话</button>
               <div className="dropdown-sep" />
-              {!conversations.length && !visibleDocHistory.length && <div className="dropdown-empty">暂无历史对话</div>}
+              {!conversations.length && !visibleDocHistory.length && <div className="dropdown-empty">{listStatus || '暂无历史对话'}</div>}
               {conversations.map(item => (
                 <div key={item.id} className="dropdown-item row">
                   <button className={`doc-open${!doc && conversationId === item.id ? ' current' : ''}`}
-                    title={item.title} onClick={() => { switchConversation(item.id); setHistoryOpen(false) }}>
+                    title={item.title} onClick={() => { switchConversation(item.id); setMenu(null) }}>
                     <span className="doc-title">{item.title}</span>
                   </button>
                   <button className="doc-del" aria-label={`删除对话：${item.title}`} onClick={() => {
@@ -117,7 +113,7 @@ export function TopBar() {
                     <button key={item.id} className={`doc-open${doc?.id === item.id ? ' current' : ''}`}
                       title={item.title} onClick={() => {
                         if (doc?.id !== item.id) void openDoc(item.id)
-                        setHistoryOpen(false)
+                        setMenu(null)
                       }}>
                       <span className="doc-title">{item.title}</span>
                       <span className="doc-pages">PDF</span>
@@ -129,18 +125,18 @@ export function TopBar() {
           )}
         </div>
         <div className="dropdown" ref={menuRef}>
-          <button className="pill-btn" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)}>文档 ▾</button>
+          <button className="pill-btn" aria-expanded={menuOpen} onClick={() => toggleMenu('docs')}>文档 ▾</button>
           {menuOpen && (
             <div className="dropdown-menu">
               <button className="dropdown-item primary" onClick={() => fileRef.current?.click()}>
                 ＋ 导入 PDF…
               </button>
               <div className="dropdown-sep" />
-              {docs.length === 0 && <div className="dropdown-empty">暂无文档</div>}
+              {docs.length === 0 && <div className="dropdown-empty">{listStatus || '暂无文档'}</div>}
               {docs.map(d => (
                 <div key={d.id} className="dropdown-item row">
                   <button className={`doc-open${d.id === doc?.id ? ' current' : ''}`}
-                    onClick={() => { if (d.id !== doc?.id) void openDoc(d.id); setMenuOpen(false) }}>
+                    onClick={() => { if (d.id !== doc?.id) void openDoc(d.id); setMenu(null) }}>
                     <span className="doc-title">{d.title}</span>
                     <span className="doc-pages">{d.numPages} 页</span>
                   </button>

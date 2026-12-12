@@ -106,7 +106,7 @@ export function buildExplainMessages(doc, req = {}) {
   if (ancestors.length) {
     parts.push(`【本次选段所在的讲解卡片（从上层到本层）】\n` +
       ancestors.map(a =>
-        `卡片#${str(a.id)}（其讲解对象：「${clip(a.sourceText, 80)}」）：\n${clip(a.content, LIMITS.ancestorChars)}`
+        `卡片#${clip(a?.id, 64)}（其讲解对象：「${clip(a?.sourceText, 80)}」）：\n${clip(a?.content, LIMITS.ancestorChars)}`
       ).join('\n\n'));
   }
 
@@ -137,7 +137,7 @@ export function buildFollowupMessages(doc, req = {}) {
   const memory = memoryIndex(req.cards);
   if (memory) parts.push(memory);
 
-  parts.push(`【当前卡片】卡片#${str(req.cardId)}，其讲解对象：「${clip(req.sourceText, 100)}」`);
+  parts.push(`【当前卡片】卡片#${clip(req.cardId, 64)}，其讲解对象：「${clip(req.sourceText, 100)}」`);
   const memo = clip(req.memo, 200).trim();
   if (memo) parts.push(`【当前卡片摘要】${memo}`);
   parts.push(`【当前卡片的讲解内容】\n${clip(req.content, 6000)}`);
@@ -145,7 +145,7 @@ export function buildFollowupMessages(doc, req = {}) {
   const followups = Array.isArray(req.followups) ? req.followups.slice(-8) : [];
   if (followups.length) {
     parts.push(`【此前的追问记录】\n` + followups
-      .map(f => `用户问：${clip(f.q, 500)}\n你答：${clip(f.a, 2000)}`)
+      .map(f => `用户问：${clip(f?.q, 500)}\n你答：${clip(f?.a, 2000)}`)
       .join('\n\n'));
   }
 
@@ -177,7 +177,8 @@ export function parseMemo(text) {
             : [],
           // 只接受正整数：Number(null) === 0 会让脏数据变成「卡片#0」这种幽灵引用
           related: Array.isArray(j.related)
-            ? j.related.map(Number).filter(n => Number.isInteger(n) && n > 0)
+            ? [...new Set(j.related.filter(id => typeof id === 'number' || (typeof id === 'string' && /^\d+$/.test(id)))
+              .map(Number).filter(n => Number.isSafeInteger(n) && n > 0))]
             : [],
         };
         if (!memo.summary) memo = null; // summary 为空视为无效，走正文兜底

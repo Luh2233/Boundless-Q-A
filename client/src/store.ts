@@ -1,12 +1,12 @@
 import { create } from 'zustand'
 import type { Card, Mark, Viewport, DocMeta, SavedState } from './types'
-import * as api from './api'
-import { clamp, screenToWorld } from './geom'
-import { unwrapMark, wrapRangeWithMark } from './marks/wrapRange'
-import { buildPdfMarkFromRange } from './marks/pdfSelection'
-import type { AnchorRect } from './marks/pdfSelection'
+import * as api from './api.ts'
+import { clamp, screenToWorld, zoomAround } from './geom.ts'
+import { unwrapMark, wrapRangeWithMark } from './marks/wrapRange.ts'
+import { buildPdfMarkFromRange } from './marks/pdfSelection.ts'
+import type { AnchorRect } from './marks/pdfSelection.ts'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
-import { contextAround } from './lib/text'
+import { contextAround } from './lib/text.ts'
 
 /* pdf.js 的文档代理放在模块级（不可序列化，不入 store） */
 export const pdfRef: { pdf: PDFDocumentProxy | null } = { pdf: null }
@@ -60,6 +60,7 @@ interface Store {
   cards: Record<string, Card>
   marks: Record<string, Mark>
   cardSeq: number
+  answerVersion: number
   edgesVersion: number
   hover: { cardId?: string; markId?: string } | null
   selectionToolbar: SelectionPayload | null
@@ -107,41 +108,81 @@ interface Store {
 }
 
 /* ---------- 流式增量缓冲（rAF 批量写入，避免每 token 一次渲染） ---------- */
-const pendingContent: Record<string, string> = {}
-const pendingFollowup: Record<string, string> = {}
+interface Reply {
+  cardId: string
+  index?: number
+  controller: AbortController
+  buffer: string
+  error?: string
+  memo?: Card['memo']
+}
+
+const activeRequests = new Set<Reply>()
 let flushRaf = 0
 
-function scheduleFlush() {
-  if (flushRaf) return
-  flushRaf = requestAnimationFrame(() => {
-    flushRaf = 0
-    const st = useStore.getState()
-    const cards = { ...st.cards }
-    let changed = false
-    for (const [cardId, add] of Object.entries(pendingContent)) {
-      delete pendingContent[cardId]
-      if (!add) continue
-      const c = cards[cardId]
-      if (!c) continue
-      // 只追加内容，不触碰 status：晚于「done」落定的 rAF 不能把完成态改回流式
-      cards[cardId] = { ...c, content: c.content + add }
-      changed = true
-    }
-    for (const [key, add] of Object.entries(pendingFollowup)) {
-      delete pendingFollowup[key]
-      if (!add) continue
-      const [cardId, idxStr] = key.split('::')
-      const c = cards[cardId]
-      if (!c) continue
-      const idx = +idxStr
-      const followups = c.followups.slice()
-      const f = followups[idx]
-      if (f) followups[idx] = { ...f, a: f.a + add }
-      cards[cardId] = { ...c, followups }
-      changed = true
-    }
-    if (changed) useStore.setState({ cards, edgesVersion: st.edgesVersion + 1 })
-  })
+function cancelRequests(ids?: ReadonlyMap<string, number>) {
+  for (const reply of activeRequests) {
+    if (ids && !ids.has(reply.cardId)) continue
+    activeRequests.delete(reply)
+    reply.controller.abort()
+  }
+}
+
+function applyReply(card: Card, reply: Reply, final: boolean): Card {
+  const { index, buffer, error, memo } = reply
+  reply.buffer = ''
+  if (index !== undefined) {
+    const followups = card.followups.slice()
+    const entry = followups[index]
+    followups[index] = error
+      ? { ...entry, a: `⚠️ ${error}`, pending: false, failed: true }
+      : { ...entry, a: entry.a + buffer, pending: !final }
+    return { ...card, followups }
+  }
+  const content = card.content + buffer
+  if (!final) return { ...card, content }
+  return {
+    ...card, content, memo: memo ?? null, error, status: error ? 'error' : 'done',
+    title: card.sourceMarkId && !card.question ? memo?.summary || card.title : card.title,
+  }
+}
+
+// Only live requests participate in a frame. A late frame cannot reopen a settled
+// reply or write into another workspace that happens to reuse the same card ID.
+function flushReplies() {
+  flushRaf = 0
+  const state = useStore.getState()
+  let cards: Store['cards'] | undefined
+  for (const reply of activeRequests) {
+    if (!reply.buffer) continue
+    cards ??= { ...state.cards }
+    cards[reply.cardId] = applyReply(cards[reply.cardId], reply, false)
+  }
+  if (cards) useStore.setState({ cards, edgesVersion: state.edgesVersion + 1 })
+}
+
+async function generateCard(cardId: string, payload: api.ExplainPayload | api.FollowupPayload, index?: number) {
+  const reply: Reply = { cardId, index, buffer: '', controller: new AbortController() }
+  activeRequests.add(reply)
+  const callbacks = {
+    onDelta(text: string) {
+      if (reply.controller.signal.aborted) return
+      reply.buffer += text
+      if (!flushRaf) flushRaf = requestAnimationFrame(flushReplies)
+    },
+    onError(message: string) { reply.error = message || '生成失败' },
+  }
+  const { signal } = reply.controller
+  if ('ancestors' in payload) await api.streamExplain(payload, callbacks, memo => { reply.memo = memo }, signal)
+  else await api.streamFollowup(payload, callbacks, signal)
+  if (!activeRequests.delete(reply)) return
+  useStore.setState(s => ({
+    cards: { ...s.cards, [cardId]: applyReply(s.cards[cardId], reply, true) },
+    answerVersion: s.answerVersion + 1,
+    edgesVersion: s.edgesVersion + 1,
+  }))
+  if (index !== undefined && reply.error) useStore.getState().setToast(`追问失败：${reply.error}`, 'error')
+  touchPersist()
 }
 
 /* ---------- 持久化（防抖 + 页面隐藏/关闭时立即冲刷） ---------- */
@@ -164,18 +205,6 @@ function initialConversationId() {
   try { return localStorage.getItem(activeConversationKey) || 'original' } catch { return 'original' }
 }
 
-const activeRequests = new Map<string, AbortController>()
-
-function cancelRequests(ids?: Set<string>) {
-  for (const [key, request] of activeRequests) {
-    if (ids && !ids.has(key.split('::')[0])) continue
-    request.abort()
-    activeRequests.delete(key)
-    delete pendingContent[key]
-    delete pendingFollowup[key]
-  }
-}
-
 function restoreCard(card: Card): Card {
   return {
     ...card,
@@ -196,19 +225,35 @@ export function readConversationSnapshot(id: string): SavedState | null {
   } catch { return null }
 }
 
-function restoreWorkspace(id: string) {
-  const fallback = { cards: {}, marks: {}, cardSeq: 0, viewport: { x: 0, y: 0, scale: 1 } }
-  const saved = readConversationSnapshot(id)
-  if (!saved) return fallback
-  try {
-    return {
-      cards: Object.fromEntries(saved.cards.map(c => [c.id, restoreCard(c)])),
-      marks: Object.fromEntries(saved.marks.map(m => [m.id, { ...m, applied: false }])),
-      cardSeq: saved.cardSeq,
-      viewport: saved.viewport,
+function restoreContent(saved: SavedState | null) {
+  const cards: Record<string, Card> = {}
+  const marks: Record<string, Mark> = {}
+  let cardSeq = saved && Number.isSafeInteger(saved.cardSeq) ? saved.cardSeq : 0
+  for (const card of saved?.cards ?? []) {
+    cards[card.id] = restoreCard(card)
+    if (Number.isSafeInteger(+card.id)) cardSeq = Math.max(cardSeq, +card.id)
+  }
+  for (const mark of saved?.marks ?? []) {
+    if (mark.kind === 'card') mark.applied = false
+    // Legacy PDF marks covered line boxes. Keep their bottom and shrink to the ink band once.
+    if (mark.kind === 'pdf' && !mark.v2 && mark.pages) {
+      for (const group of mark.pages) {
+        group.rects = group.rects.map(r => ({ ...r, y: r.y + 0.21 * r.h, h: r.h * 0.79 }))
+      }
+      mark.v2 = true
     }
+    marks[mark.id] = mark
+  }
+  return { cards, marks, cardSeq }
+}
+
+function restoreWorkspace(id: string) {
+  const saved = readConversationSnapshot(id)
+  const viewport = { x: 0, y: 0, scale: 1 }
+  try {
+    return { ...restoreContent(saved), viewport: saved?.viewport ?? viewport }
   } catch {
-    return fallback
+    return { ...restoreContent(null), viewport }
   }
 }
 
@@ -285,44 +330,8 @@ function newCard(st: Store, text: string, place: { x: number; y: number }, paren
   }
 }
 
-async function generateCard(cardId: string, payload: api.ExplainPayload) {
-  const request = new AbortController()
-  activeRequests.set(cardId, request)
-  await api.streamExplain(payload, {
-    onDelta: text => {
-      if (request.signal.aborted) return
-      pendingContent[cardId] = (pendingContent[cardId] || '') + text
-      scheduleFlush()
-    },
-    onError: error => {
-      if (request.signal.aborted) return
-      useStore.setState(s => ({
-        cards: { ...s.cards, [cardId]: { ...s.cards[cardId], status: 'error', error } },
-      }))
-    },
-  }, memo => {
-    if (request.signal.aborted) return
-    useStore.setState(s => ({
-      cards: { ...s.cards, [cardId]: { ...s.cards[cardId], memo } },
-    }))
-  }, request.signal)
-  if (request.signal.aborted) return
-  activeRequests.delete(cardId)
-  const tail = pendingContent[cardId] || ''
-  delete pendingContent[cardId]
-  useStore.setState(s => {
-    const card = s.cards[cardId]
-    return {
-      cards: { ...s.cards, [cardId]: {
-        ...card,
-        content: card.content + tail,
-        status: card.status === 'error' ? 'error' : 'done',
-        title: card.sourceMarkId && !card.question ? card.memo?.summary || card.title : card.title,
-      } },
-    }
-  })
-  touch()
-}
+export const completedFollowups = (card: Card) =>
+  card.followups.filter(f => !f.pending && !f.failed).map(({ q, a }) => ({ q, a }))
 
 function buildCardsIndex(st: Store) {
   return Object.values(st.cards)
@@ -383,6 +392,7 @@ export const useStore = create<Store>((set, get) => ({
   ...restoreWorkspace(initialConversationId()),
   pdfNode: { x: 0, y: 0, width: PDF_VIEWER_WIDTH },
   pdfPageRatio: 1.3,
+  answerVersion: 0,
   edgesVersion: 0,
   hover: null,
   selectionToolbar: null,
@@ -401,35 +411,20 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   setViewport: v => {
+    if (tweenRaf) cancelAnimationFrame(tweenRaf)
     set({ viewport: v, selectionToolbar: null })
     touchPersist()
   },
 
   zoomAt: (clientX, clientY, factor) => {
-    const st = get()
     const r = document.getElementById('stage')!.getBoundingClientRect()
-    const px = clientX - r.left
-    const py = clientY - r.top
-    const v = st.viewport
-    const ns = clamp(v.scale * factor, 0.15, 4)
-    const k = ns / v.scale
-    set({
-      viewport: { x: px - (px - v.x) * k, y: py - (py - v.y) * k, scale: ns },
-      selectionToolbar: null,
-    })
-    touchPersist()
+    get().setViewport(zoomAround(get().viewport, factor, clientX - r.left, clientY - r.top, 0.15, 4))
   },
 
   zoomTo: scale => {
-    const st = get()
     const r = document.getElementById('stage')!.getBoundingClientRect()
-    const cx = r.width / 2
-    const cy = r.height / 2
-    const v = st.viewport
-    const ns = clamp(scale, 0.15, 4)
-    const k = ns / v.scale
-    set({ viewport: { x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k, scale: ns } })
-    touchPersist()
+    const view = get().viewport
+    get().setViewport(zoomAround(view, scale / view.scale, r.width / 2, r.height / 2, 0.15, 4))
   },
 
   panBy: (dx, dy) => {
@@ -453,7 +448,7 @@ export const useStore = create<Store>((set, get) => ({
     const c = get().cards[cardId]
     if (!c) return
     const r = document.getElementById('stage')!.getBoundingClientRect()
-    const scale = Math.min(clamp(get().viewport.scale, 0.4, 1.2), (r.width - 32) / c.width)
+    const scale = Math.max(0.15, Math.min(clamp(get().viewport.scale, 0.4, 1.2), (r.width - 32) / c.width))
     const el = document.querySelector(`[data-card-root="${cardId}"]`)
     const h = el ? el.getBoundingClientRect().height / get().viewport.scale : 300
     tweenTo({
@@ -545,33 +540,11 @@ export const useStore = create<Store>((set, get) => ({
       }
       if (version !== documentVersion) return
 
-      // 恢复画布状态
-      let cards: Record<string, Card> = {}
-      let marks: Record<string, Mark> = {}
-      let cardSeq = 0
-      let viewport: Viewport | null = null
-      let pdfNode: SavedState['pdfNode'] = { x: 0, y: 0, width: PDF_VIEWER_WIDTH }
       const { state } = saved
-      if (state) {
-        cardSeq = state.cardSeq || 0
-        pdfNode = state.pdfNode ? { ...state.pdfNode, width: state.pdfNode.resized ? clamp(state.pdfNode.width, 360, 1800) : PDF_VIEWER_WIDTH } : pdfNode
-        viewport = state.viewport
-        for (const c of state.cards || []) {
-          cards[c.id] = restoreCard(c)
-        }
-        for (const m of state.marks || []) {
-          if (m.kind === 'card') m.applied = false // 待 DOM 重建后重新定位
-          // 旧版 pdf 标注按行盒几何存储（雅黑行盒≈1.30em、基线≈盒顶+0.81h），
-          // 迁移为贴字形的墨迹带：基线−0.79em 起、高 1.02em ⇒ y += 0.21h、h ×0.79
-          if (m.kind === 'pdf' && !m.v2 && m.pages) {
-            for (const g of m.pages) {
-              g.rects = g.rects.map(r => ({ ...r, y: r.y + 0.21 * r.h, h: r.h * 0.79 }))
-            }
-            m.v2 = true
-          }
-          marks[m.id] = m
-        }
-      }
+      const { cards, marks, cardSeq } = restoreContent(state)
+      const viewport = state?.viewport
+      const node = state?.pdfNode
+      const pdfNode = { x: 0, y: 0, ...node, width: node?.resized ? clamp(node.width, 360, 1800) : PDF_VIEWER_WIDTH }
 
       persistNow()
       cancelRequests()
@@ -825,53 +798,16 @@ export const useStore = create<Store>((set, get) => ({
       },
     }))
     touch()
-    const key = `${cardId}::${idx}`
-    const request = new AbortController()
-    activeRequests.set(key, request)
-    await api.streamFollowup(
-      {
-        docId: st.doc?.id,
-        cardId,
-        question,
-        content: card.content,
-        sourceText: card.sourceText,
-        memo: card.memo?.summary,
-        followups: card.followups.filter(f => !f.pending && !f.failed).map(f => ({ q: f.q, a: f.a })),
-        cards: buildCardsIndex(st),
-      },
-      {
-        onDelta: t => {
-          if (request.signal.aborted) return
-          pendingFollowup[key] = (pendingFollowup[key] || '') + t
-          scheduleFlush()
-        },
-        onError: msg => {
-          if (request.signal.aborted) return
-          delete pendingFollowup[key]
-          useStore.setState(s => {
-            const c = s.cards[cardId]
-            const followups = c.followups.slice()
-            followups[idx] = { ...followups[idx], a: `⚠️ ${msg}`, pending: false, failed: true }
-            return { cards: { ...s.cards, [cardId]: { ...c, followups } } }
-          })
-          get().setToast(`追问失败：${msg}`, 'error')
-        },
-      },
-      request.signal,
-    )
-    if (request.signal.aborted) return
-    activeRequests.delete(key)
-    const fuLeftover = pendingFollowup[key] || ''
-    delete pendingFollowup[key]
-    useStore.setState(s => {
-      const c = s.cards[cardId]
-      if (!c) return {}
-      const followups = c.followups.slice()
-      const f = followups[idx]
-      if (f) followups[idx] = { ...f, a: f.a + fuLeftover, pending: false }
-      return { cards: { ...s.cards, [cardId]: { ...c, followups } }, edgesVersion: s.edgesVersion + 1 }
-    })
-    touch()
+    await generateCard(cardId, {
+      docId: st.doc?.id,
+      cardId,
+      question,
+      content: card.content,
+      sourceText: card.sourceText,
+      memo: card.memo?.summary,
+      followups: completedFollowups(card),
+      cards: buildCardsIndex(st),
+    }, idx)
   },
 
   deleteCard: (id, onClose) => {
@@ -891,7 +827,7 @@ export const useStore = create<Store>((set, get) => ({
       }
     }
     onClose?.(branch)
-    cancelRequests(new Set(branch.keys()))
+    cancelRequests(branch)
     const cards = { ...st.cards }
     for (const cardId of branch.keys()) delete cards[cardId]
     const marks = { ...st.marks }

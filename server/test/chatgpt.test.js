@@ -19,6 +19,7 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
   let revoked = false;
   let responseBody;
   let completed = true;
+  let streamBody;
   let nonceMatches = true;
   let grantScope = scope;
   let responseFailure;
@@ -71,6 +72,7 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
         assert.equal(options.headers.Authorization, renewals === 1 ? 'Bearer access-renewed' : 'Bearer access-final');
         responseBody = JSON.parse(options.body);
         if (responseFailure) return Response.json({ error: responseFailure }, { status: 400 });
+        if (streamBody) return new Response(streamBody);
         if (finalOnly) return new Response('data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"完整要点"}]}]}}');
         return new Response('data: {"type":"response.output_text.delta","delta":"讲解"}\n\n' +
           (completed ? 'data: {"type":"response.completed"}\n\n' : ''));
@@ -129,6 +131,18 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
     model: 'gpt-visible', stream: true, store: false, reasoning: { effort: 'high' },
     input: [{ role: 'developer', content: '指令' }, { role: 'user', content: '问题' }],
   });
+  // A completed response may repeat the entire text, even after streamed deltas.
+  for (const text of ['提炼', '统计🌊', 'x\ny']) {
+    const full = { type: 'response.completed', response: { output: [
+      { type: 'message', content: [{ type: 'output_text', text }] },
+    ] } };
+    for (const deltas of [[], [text], [...text]]) {
+      const events = [...deltas.map(delta => ({ type: 'response.output_text.delta', delta })), full];
+      streamBody = events.map(event => 'data: ' + JSON.stringify(event)).join('\r\n');
+      assert.equal(await generate(), text);
+    }
+  }
+  streamBody = undefined;
   responseFailure = { code: 'invalid_value', param: 'reasoning.effort' };
   await assert.rejects(generate(), { status: 400, message: /不支持所选推理强度/ });
   responseFailure = undefined;

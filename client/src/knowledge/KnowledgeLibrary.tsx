@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Markdown } from '../cards/Markdown'
-import { clamp } from '../geom'
+import { zoomAround } from '../geom'
 import type { Viewport } from '../types'
 import { hasPendingSummary, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
 import type { KnowledgeMap, KnowledgeNode } from './library'
@@ -172,11 +172,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
     const content = element?.firstElementChild as HTMLElement | null
     const cx = x ?? (element?.clientWidth ?? 0) / 2 - (content?.offsetLeft ?? 0)
     const cy = y ?? (element?.clientHeight ?? 0) / 2 - (content?.offsetTop ?? 0)
-    setView(current => {
-      const scale = clamp(current.scale * factor, 0.25, 2.5)
-      const ratio = scale / current.scale
-      return { scale, x: cx + (current.x - cx) * ratio, y: cy + (current.y - cy) * ratio }
-    })
+    setView(current => zoomAround(current, factor, cx, cy, 0.25, 2.5))
   }
 
   const startDrag = (event: PointerEvent<HTMLDivElement>) => {

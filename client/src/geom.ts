@@ -25,3 +25,9 @@ export function elWorldRect(el: Element, vp: Viewport, stageRect: DOMRect) {
 }
 
 export const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
+
+export function zoomAround(view: Viewport, factor: number, cx: number, cy: number, min: number, max: number) {
+  const scale = clamp(view.scale * factor, min, max)
+  const ratio = scale / view.scale
+  return { scale, x: cx + (view.x - cx) * ratio, y: cy + (view.y - cy) * ratio }
+}

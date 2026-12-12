@@ -1,6 +1,6 @@
 import { create } from 'zustand'
-import { readConversationSnapshot, useStore } from '../store'
-import { getConfig, summarizeKnowledge } from '../api'
+import { completedFollowups, readConversationSnapshot, useStore } from '../store.ts'
+import { getConfig, summarizeKnowledge } from '../api.ts'
 import type { Card, FollowUp, Mark } from '../types'
 
 export interface KnowledgeNode {
@@ -95,12 +95,12 @@ function sameMaterial(previous: KnowledgeNode, current: KnowledgeNode) {
     previous.followups.every(({ q, a }, index) => q === current.followups[index].q && a === current.followups[index].a)
 }
 
-function readNodes(cards: Card[], marks: ReadonlyMap<string, Mark>, previous: KnowledgeNode[]) {
+function readNodes(cards: Card[], marks: Record<string, Mark>, previous: KnowledgeNode[]) {
   const existing = new Map(previous.map(node => [node.id, node]))
   const byId = new Map(cards.map(card => [card.id, card]))
   return cards.filter(card => card.status === 'done').map(card => {
     const old = existing.get(card.id)
-    const mark = card.sourceMarkId ? marks.get(card.sourceMarkId) : undefined
+    const mark = card.sourceMarkId ? marks[card.sourceMarkId] : undefined
     const parent = card.parentId ? byId.get(card.parentId) : undefined
     const sameParent = old?.parentId === card.parentId
     const node: KnowledgeNode = {
@@ -110,7 +110,7 @@ function readNodes(cards: Card[], marks: ReadonlyMap<string, Mark>, previous: Kn
       parentTitle: parent?.title ?? (sameParent ? old?.parentTitle : undefined),
       parentContent: parent?.content.slice(0, 4500) ?? (sameParent ? old?.parentContent : undefined),
       content: card.content,
-      followups: card.followups.filter(entry => !entry.pending && !entry.failed).map(({ q, a }) => ({ q, a })),
+      followups: completedFollowups(card),
       points: '',
     }
     if (old) {
@@ -126,7 +126,7 @@ function readNodes(cards: Card[], marks: ReadonlyMap<string, Mark>, previous: Kn
   })
 }
 
-function syncMap(map: KnowledgeMap, cards: Card[], marks: ReadonlyMap<string, Mark>) {
+function syncMap(map: KnowledgeMap, cards: Card[], marks: Record<string, Mark>) {
   const next = new Map(readNodes(cards, marks, map.nodes).map(node => [node.id, node]))
   // Closing a window on the canvas leaves its saved review material in the library.
   const nodes = map.nodes.map(node => {
@@ -169,7 +169,7 @@ export const useLibrary = create<Library>((set, get) => ({
     }
     const id = activeKnowledgeMapId()
     const previous = get().maps.find(map => map.id === id)
-    const nodes = readNodes(cards, new Map(Object.entries(state.marks)), previous?.nodes ?? [])
+    const nodes = readNodes(cards, state.marks, previous?.nodes ?? [])
     const title = state.doc?.title || state.conversations.find(item => item.id === state.conversationId)?.title ||
       nodes.find(node => !node.parentId)?.question || card.title
     if (!save([{ id, title, nodes, focusId }, ...get().maps.filter(map => map.id !== id)])) return
@@ -186,36 +186,35 @@ export const useLibrary = create<Library>((set, get) => ({
   },
 }))
 
+function reserveNodeIds(map: KnowledgeMap) {
+  const { cardSeq } = useStore.getState()
+  const next = map.nodes.reduce((max, { id }) => Number.isSafeInteger(+id) ? Math.max(max, +id) : max, cardSeq)
+  if (next > cardSeq) useStore.setState({ cardSeq: next })
+}
+
 export function startKnowledgeSync() {
   const { maps } = useLibrary.getState()
+  const active = maps.find(map => map.id === activeKnowledgeMapId())
+  if (active) reserveNodeIds(active)
   const restored = maps.map(map => {
     if (!map.id.startsWith('chat:')) return map
     const snapshot = readConversationSnapshot(map.id.slice('chat:'.length))
     if (!snapshot) return map
-    return syncMap(map, snapshot.cards, new Map(snapshot.marks.map(mark => [mark.id, mark])))
+    return syncMap(map, snapshot.cards, Object.fromEntries(snapshot.marks.map(mark => [mark.id, mark])))
   })
   if (restored.some((map, index) => map !== maps[index])) save(restored)
 
   return useStore.subscribe((state, previous) => {
-    if (state.cards === previous.cards) return
+    const switched = state.doc !== previous.doc || state.conversationId !== previous.conversationId
+    if (!switched && state.answerVersion === previous.answerVersion) return
     const id = mapId(state.doc?.id, state.conversationId)
     const library = useLibrary.getState()
     const map = library.maps.find(item => item.id === id)
     if (!map) return
 
-    const cards = Object.values(state.cards)
-    const switched = id !== mapId(previous.doc?.id, previous.conversationId)
-    if (!switched && !cards.some(card => {
-      const old = previous.cards[card.id]
-      return card.status === 'done' && (old?.status !== 'done' || old.content !== card.content ||
-        card.followups.some((entry, index) => !entry.pending && old.followups[index] !== entry))
-    })) return
-
-    // Use the saved chat on restoration so interrupted replies stay out of its review notes.
-    const snapshot = switched && !state.doc ? readConversationSnapshot(state.conversationId) : null
-    const updated = snapshot
-      ? syncMap(map, snapshot.cards, new Map(snapshot.marks.map(mark => [mark.id, mark])))
-      : syncMap(map, cards, new Map(Object.entries(state.marks)))
+    // Re-importing a deleted PDF reuses its digest, but the old map still owns its node IDs.
+    if (switched) reserveNodeIds(map)
+    const updated = syncMap(map, Object.values(state.cards), state.marks)
     if (updated !== map && library.update(id, () => updated) && library.open && library.current === id) {
       void summarizeMap(id, { automatic: true })
     }
@@ -291,7 +290,9 @@ export async function summarizeMap(id: string, { replace = false, automatic = fa
       }, controller.signal)
       if (controller.signal.aborted) return
       const latest = useLibrary.getState().maps.find(item => item.id === id)?.nodes.find(item => item.id === node.id)
-      if (!latest || !hasPendingSummary(latest) || !sameMaterial(latest, node)) continue
+      if (!latest || !hasPendingSummary(latest) || !sameMaterial(latest, node) ||
+          latest.reviewQuestion !== node.reviewQuestion || latest.parentContent !== node.parentContent ||
+          latest.parentTitle !== node.parentTitle) continue
       const saved = useLibrary.getState().update(id, item => ({
         ...item, nodes: item.nodes.map(entry => entry.id === node.id ? {
           ...entry, points: points.slice(0, 2).join('\n'),

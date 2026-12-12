@@ -11,6 +11,8 @@ process.env.WUJIE_DATA_DIR = dir;
 const store = await import('../src/store.js');
 const { InvalidIdError } = await import('../src/ids.js');
 
+test.after(() => fsp.rm(dir, { recursive: true, force: true }));
+
 const DOC_ID = '33333333-3333-4333-8333-333333333333';
 
 test('文档元数据读写往返', async () => {
@@ -105,6 +107,72 @@ test('旧 PDF 再次导入仍使用原 ID，缓存不会复用已被替换的文
   const result = await store.importUpload(original);
   assert.notEqual(result.id, id);
   assert.equal(result.duplicate, false);
+});
+
+test('文档和历史菜单始终与磁盘模型一致，包括保存、删除、迟到写入、重建和外部替换', async () => {
+  const id = 'menu-cache';
+  const file = path.join(dir, 'docs', id + '.json');
+  const stateFile = path.join(dir, 'docs', id + '.state.json');
+  const read = async file => JSON.parse(await fsp.readFile(file, 'utf8').catch(() => 'null'));
+  for (let i = 0; i < 3; i++) {
+    const meta = { id, title: '初版', pages: Array.from({ length: i + 1 }, (_, index) => ({ index, text: '甲' })) };
+    const check = async () => {
+      const doc = await read(file), state = await read(stateFile);
+      for (const withHistory of [false, true]) {
+        const rows = await store.listDocs({ withHistory });
+        const row = rows.find(item => item.id === id);
+        const visible = doc && (!withHistory || state?.cards?.length);
+        assert.deepEqual(row, visible ? {
+          id, title: doc.title, numPages: doc.pages.length, updatedAt: withHistory ? state.savedAt : doc.updatedAt,
+        } : undefined);
+        if (row) row.title = '不允许调用方改写缓存';
+      }
+      assert.deepEqual(await store.getDoc(id), doc);
+    };
+    await store.saveDocMeta(meta);
+    await check();
+    for (const count of [1, 0, 3]) {
+      await store.saveState(id, { cards: Array(count).fill({ content: '答' }) });
+      await check();
+    }
+    const other = file + '.replacement';
+    await fsp.writeFile(other, (await fsp.readFile(file, 'utf8')).replace('初版', '新版').replace('甲', '乙'));
+    await fsp.rename(other, file);
+    await check();
+    await store.saveDocMeta({ ...meta, title: '终版' });
+    await check();
+    await Promise.all([store.saveState(id, { cards: [] }), store.deleteDoc(id), store.saveState(id, { cards: [{}] })]);
+    await check();
+  }
+});
+
+test('任意相同内容的并发导入只有一个首传，旧文件同大小同修改时间替换后也不能误报重复', async () => {
+  for (const n of [1, 2, 7]) {
+    const pdf = Buffer.from('%PDF-test-' + n);
+    const results = await Promise.all(Array.from({ length: n }, () => store.importUpload(pdf)));
+    assert.equal(results.filter(entry => !entry.duplicate).length, 1);
+    assert.equal(new Set(results.map(entry => entry.id)).size, 1);
+    await store.deleteDoc(results[0].id);
+    const id = 'legacy' + n;
+    const fixed = new Date(1700000000000);
+    for (const buf of [pdf, Buffer.from('%PDF-diff-' + n)]) {
+      await store.saveUpload(id, buf);
+      await fsp.utimes(store.uploadPath(id), fixed, fixed);
+      assert.equal((await store.importUpload(pdf)).id === id, buf === pdf);
+    }
+  }
+});
+
+test('空值、覆盖和显式清除按提交顺序生效，设置响应始终脱敏', async () => {
+  const patches = [{ apiKey: 'test-secret' }, { apiKey: '  ' }, { clearKey: true }, { model: 'new' }];
+  for (const a of patches) for (const b of patches) {
+    await store.saveConfig({ clearKey: true });
+    await Promise.all([store.saveConfig(a), store.saveConfig(b)]);
+    const expected = [a, b].reduce((key, p) => p.clearKey ? '' : p.apiKey?.trim() || key, '');
+    const cfg = await store.getConfig();
+    assert.equal(cfg.apiKey, expected);
+    assert.ok(!JSON.stringify(store.redactConfig(cfg)).includes('test-secret'));
+  }
 });
 
 test('同时保存模型和供应商地址不会丢失任一项设置', async () => {

@@ -276,37 +276,31 @@ app.post('/api/documents', route(async (req, res) => {
   res.json({ ok: true });
 }));
 
-app.get('/api/documents', async (req, res) => {
+app.get('/api/documents', route(async (req, res) => {
   res.json(await store.listDocs({ withHistory: req.query.history === '1' }));
-});
+}));
 
-app.get('/api/documents/:id', requireValidId, async (req, res) => {
+app.get('/api/documents/:id', requireValidId, route(async (req, res) => {
   const doc = await store.getDoc(req.params.id);
   if (!doc) return res.status(404).json({ error: '文档不存在' });
   res.json({ id: doc.id, title: doc.title, pages: doc.pages });
-});
+}));
 
-app.delete('/api/documents/:id', requireValidId, async (req, res, next) => {
-  try {
-    await store.deleteDoc(req.params.id);
-    res.json({ ok: true });
-  } catch (error) { next(error); }
-});
+app.delete('/api/documents/:id', requireValidId, route(async (req, res) => {
+  await store.deleteDoc(req.params.id);
+  res.json({ ok: true });
+}));
 
-app.get('/api/documents/:id/state', requireValidId, async (req, res, next) => {
-  try {
-    res.json({ state: await store.getState(req.params.id) });
-  } catch (error) { next(error); }
-});
+app.get('/api/documents/:id/state', requireValidId, route(async (req, res) => {
+  res.json({ state: await store.getState(req.params.id) });
+}));
 
-app.put('/api/documents/:id/state', requireValidId, async (req, res, next) => {
-  try {
-    if (!await store.saveState(req.params.id, req.body || {})) {
-      return res.status(404).json({ error: '文档不存在' });
-    }
-    res.json({ ok: true });
-  } catch (error) { next(error); }
-});
+app.put('/api/documents/:id/state', requireValidId, route(async (req, res) => {
+  if (!await store.saveState(req.params.id, req.body || {})) {
+    return res.status(404).json({ error: '文档不存在' });
+  }
+  res.json({ ok: true });
+}));
 
 /* ---------------- 讲解（SSE 流式） ---------------- */
 

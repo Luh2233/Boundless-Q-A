@@ -1,3 +1,4 @@
+import { modelEvents } from '../../shared/events.mjs'
 import type { DocMeta, SavedState, CardMemo, FollowUp } from './types'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -29,15 +30,7 @@ export const getDocFileUrl = (id: string) => `/api/documents/${id}/file`
 export const getDocState = (id: string) => json<{ state: SavedState | null }>(`/api/documents/${id}/state`)
 // keepalive：卸载期（pagehide/visibilitychange）触发的保存不会被导航取消
 export const putDocState = (id: string, state: unknown, keepalive = false) =>
-  fetch(`/api/documents/${id}/state`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(state),
-    keepalive,
-  }).then(async r => {
-    if (!r.ok) throw new Error(`保存失败 ${r.status}`)
-    return r.json()
-  })
+  json(`/api/documents/${id}/state`, { method: 'PUT', body: JSON.stringify(state), keepalive })
 
 export type ModelMode = 'api' | 'chatgpt'
 interface ModelSettings {
@@ -75,13 +68,6 @@ interface StreamCbs {
 }
 
 async function readSSE(url: string, body: unknown, cbs: StreamCbs, onMemo?: (m: CardMemo) => void, signal?: AbortSignal) {
-  let finished = false
-  const fail = (msg: string) => {
-    if (!finished) {
-      finished = true
-      cbs.onError?.(msg)
-    }
-  }
   let res: Response
   try {
     res = await fetch(url, {
@@ -91,47 +77,25 @@ async function readSSE(url: string, body: unknown, cbs: StreamCbs, onMemo?: (m: 
       signal,
     })
   } catch (e) {
-    fail(String((e as Error).message || e))
+    cbs.onError?.(String((e as Error).message || e))
     return
   }
   if (!res.ok || !res.body) {
     const t = await res.text().catch(() => '')
-    fail(t.slice(0, 200) || `请求失败 ${res.status}`)
+    cbs.onError?.(t.slice(0, 200) || `请求失败 ${res.status}`)
     return
   }
-  const reader = res.body.getReader()
   try {
-    const dec = new TextDecoder()
-    let buf = ''
-    while (!finished) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += dec.decode(value, { stream: true })
-      let i: number
-      while (!finished && (i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim()
-        buf = buf.slice(i + 1)
-        if (!line.startsWith('data:')) continue
-        const data = line.slice(5).trim()
-        if (!data) continue
-        let ev
-        try { ev = JSON.parse(data) } catch { continue }
-        if (ev?.type === 'delta' && typeof ev.text === 'string') cbs.onDelta(ev.text)
-        else if (ev?.type === 'memo') onMemo?.(ev.memo as CardMemo)
-        else if (ev?.type === 'done') {
-          finished = true
-          cbs.onDone?.()
-        } else if (ev?.type === 'error') fail(ev.message || '生成失败')
-      }
+    for await (const ev of modelEvents(res.body)) {
+      if (ev === '[DONE]') break
+      if (ev.type === 'delta' && typeof ev.text === 'string') cbs.onDelta(ev.text)
+      else if (ev.type === 'memo') onMemo?.(ev.memo as CardMemo)
+      else if (ev.type === 'done') return cbs.onDone?.()
+      else if (ev.type === 'error') return cbs.onError?.(String(ev.message || '生成失败'))
     }
-    if (!finished) {
-      fail('连接中断，请重试。')
-    }
+    cbs.onError?.('连接中断，请重试。')
   } catch (e) {
-    fail(`连接中断：${String((e as Error).message || e)}`)
-  } finally {
-    void reader.cancel().catch(() => {})
-    reader.releaseLock()
+    cbs.onError?.(`连接中断：${String((e as Error).message || e)}`)
   }
 }
 
@@ -164,7 +128,6 @@ export interface FollowupPayload {
 export const streamFollowup = (payload: FollowupPayload, cbs: StreamCbs, signal?: AbortSignal) =>
   readSSE('/api/followup', payload, cbs, undefined, signal)
 
-export type { FollowUp }
 export async function summarizeKnowledge(node: { question: string; excerpt: string; content: string; followups: FollowUp[]; parentTitle?: string; parentContent?: string; rewriteQuestion: boolean; questionOnly: boolean; automatic?: boolean; expectedMode?: ModelMode; purpose?: 'mindmap' }, signal?: AbortSignal) {
   const res = await fetch('/api/knowledge/summarize', {
     method: 'POST',
@@ -190,6 +153,7 @@ export async function summarizeKnowledge(node: { question: string; excerpt: stri
   if (!result || !res.ok) {
     throw Object.assign(new Error(result?.error || '提炼服务没有正常响应，请稍后重试。'), { status: res.ok ? 503 : res.status })
   }
-  if (!Array.isArray(result?.points) || (!node.questionOnly && !result.points.length)) throw new Error('未收到复习要点，请重试。')
-  return { points: result.points, reviewQuestion: result.reviewQuestion }
+  const points = Array.isArray(result.points) ? result.points.filter(p => typeof p === 'string' && p.trim()) : []
+  if (!node.questionOnly && !points.length) throw new Error('未收到复习要点，请重试。')
+  return { points, reviewQuestion: typeof result.reviewQuestion === 'string' ? result.reviewQuestion : undefined }
 }

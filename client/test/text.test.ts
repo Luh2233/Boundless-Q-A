@@ -51,3 +51,19 @@ test('contextAround: 半径覆盖全文时不截断', () => {
   const full = 'short text'
   assert.equal(contextAround(full, 'text', 9999), full)
 })
+test('空白排列不影响选段定位，每个归一化位置都映射回原文字符', () => {
+  const symbols = ['甲', 'a', '🌊', 'B', '乙']
+  const spaces = ['', ' ', '\n', '\t', '\u3000']
+  for (let code = 0; code < spaces.length ** 4; code++) {
+    const raw = symbols.map((ch, i) => ch + (i < 4 ? spaces[Math.floor(code / spaces.length ** i) % spaces.length] : '')).join('')
+    const { text, map } = squeeze(raw)
+    assert.equal(text, symbols.join(''))
+    assert.equal(map.length, text.length + 1)
+    assert.equal(map.at(-1), raw.length)
+    for (let i = 0; i < text.length; i++) {
+      assert.ok(map[i] < map[i + 1])
+      assert.equal(raw[map[i]], text[i])
+    }
+    assert.equal(contextAround(raw, 'a 🌊B', 1), raw)
+  }
+})

@@ -1,3 +1,4 @@
+import { modelEvents } from '../../shared/events.mjs';
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readChatGPTLogin, readChatGPTSession, writeChatGPTLogin, writeChatGPTSession } from './store.js';
@@ -400,51 +401,33 @@ export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, si
     throw inferenceError(data?.error, res.status);
   }
   if (!res.body) throw error('ChatGPT 未返回流式响应。');
-  const reader = res.body.getReader();
-  const decode = new TextDecoder();
-  let buffer = '';
   let emitted = false;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += done ? decode.decode() + '\n' : decode.decode(value, { stream: true });
-      let end;
-      while ((end = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, end).trim();
-        buffer = buffer.slice(end + 1);
-        if (!line.startsWith('data:')) continue;
-        let event;
-        try { event = JSON.parse(line.slice(5)); } catch { continue; }
-        if (!event || typeof event !== 'object') continue;
-        if (event.type === 'response.output_text.delta' && typeof event.delta === 'string' && event.delta) {
-          emitted = true;
-          yield event.delta;
-        }
-        if (event.type === 'response.completed') {
-          if (!emitted) {
-            for (const item of event.response?.output ?? []) {
-              if (item.type !== 'message') continue;
-              for (const part of item.content ?? []) {
-                if (part.type === 'output_text' && typeof part.text === 'string' && part.text) yield part.text;
-              }
+    for await (const event of modelEvents(res.body)) {
+      if (event.type === 'response.output_text.delta' && typeof event.delta === 'string' && event.delta) {
+        emitted = true;
+        yield event.delta;
+      }
+      if (event.type === 'response.completed') {
+        if (!emitted) {
+          for (const item of event.response?.output ?? []) {
+            if (item.type !== 'message') continue;
+            for (const part of item.content ?? []) {
+              if (part.type === 'output_text' && typeof part.text === 'string' && part.text) yield part.text;
             }
           }
-          return;
         }
-        if (event.type === 'response.failed' || event.type === 'error') {
-          throw inferenceError(event.response?.error ?? event);
-        }
-        if (event.type === 'response.incomplete') throw error('ChatGPT 回答未完整生成，请重试。');
+        return;
       }
-      if (done) break;
+      if (event.type === 'response.failed' || event.type === 'error') {
+        throw inferenceError(event.response?.error ?? event);
+      }
+      if (event.type === 'response.incomplete') throw error('ChatGPT 回答未完整生成，请重试。');
     }
     throw error('ChatGPT 流式回答提前断开，请重试。');
   } catch (err) {
     if (err.status) throw err;
     signal.throwIfAborted();
     throw error('ChatGPT 流式回答连接中断，请检查网络后重试。');
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
   }
 }
