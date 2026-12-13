@@ -1,3 +1,4 @@
+import { Icon } from './Icon'
 import { useStore } from '../store'
 
 /** 右下角控制簇：缩放 / 适应文档 / 帮助 */
@@ -9,17 +10,19 @@ export function Controls() {
   const zoomTo = useStore(s => s.zoomTo)
   const fitDoc = useStore(s => s.fitDoc)
 
+  if (!doc && !firstCardId && viewport.scale === 1) return null
+
   return (
     <div className="controls">
       <button className="ctrl-btn" title="缩小（Ctrl+滚轮）"
-        onClick={() => zoomTo(viewport.scale / 1.25)}>－</button>
+        onClick={() => zoomTo(viewport.scale / 1.25)} aria-label="缩小画布"><Icon name="minus" /></button>
       <button className="ctrl-zoom" title="重置缩放"
         onClick={() => zoomTo(1)}>{Math.round(viewport.scale * 100)}%</button>
       <button className="ctrl-btn" title="放大（Ctrl+滚轮）"
-        onClick={() => zoomTo(viewport.scale * 1.25)}>＋</button>
+        onClick={() => zoomTo(viewport.scale * 1.25)} aria-label="放大画布"><Icon name="plus" /></button>
       {(doc || firstCardId) && <span className="ctrl-sep" />}
-      {doc ? <button className="ctrl-btn wide" onClick={fitDoc}>定位论文</button>
-        : firstCardId && <button className="ctrl-btn wide" onClick={() => locateCard(firstCardId)}>定位起点</button>}
+      {doc ? <button className="ctrl-btn wide" onClick={fitDoc}><Icon name="locate" size={16} />定位论文</button>
+        : firstCardId && <button className="ctrl-btn wide" onClick={() => locateCard(firstCardId)}><Icon name="locate" size={16} />定位起点</button>}
     </div>
   )
 }
@@ -31,11 +34,12 @@ export function HelpOverlay() {
   if (!open) return null
   return (
     <div className="modal-mask" onMouseDown={e => { if (e.target === e.currentTarget) setHelpOpen(false) }}>
-      <div className="modal help">
+      <div className="modal help" role="dialog" aria-modal="true" aria-label="操作帮助">
         <h2>怎么用</h2>
         <table className="help-table">
           <tbody>
             <tr><td>直接提问</td><td>在问答画布输入问题，每个回答都会打开一个小窗。</td></tr>
+            <tr><td>历史记录</td><td>普通对话和知识库保存在当前浏览器中，与 {location.host} 绑定。换主机名或端口后，请回到原网址查找。PDF 和文档讲解保存在后端。</td></tr>
             <tr><td>关闭小窗</td><td>点标题栏「×」，该小窗及由它派生的所有小窗会一起关闭。</td></tr>
             <tr><td>划选文字</td><td>在论文或讲解卡片中划选文字，输入你的问题，生成相连的讲解小窗</td></tr>
             <tr><td>讲解的讲解</td><td>讲解卡片里的文字同样可以划选，一层层拆下去</td></tr>
@@ -65,5 +69,5 @@ export function HelpOverlay() {
 export function Toast() {
   const toast = useStore(s => s.toast)
   if (!toast) return null
-  return <div className={`toast ${toast.kind}`}>{toast.msg}</div>
+  return <div role="status" className={`toast ${toast.kind}`}>{toast.msg}</div>
 }

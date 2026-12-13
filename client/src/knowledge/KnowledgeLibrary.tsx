@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { Icon } from '../ui/Icon'
 import { Markdown } from '../cards/Markdown'
 import { zoomAround } from '../geom'
 import type { Viewport } from '../types'
@@ -115,14 +116,36 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
     if (dx || dy) setView(current => ({ ...current, x: current.x + dx, y: current.y + dy }))
   }
 
+  // Center small maps, but reveal the focused question on a larger tree.
+  // Resizing the window should never override a pan or zoom made by the reader.
+  const manualView = useRef(false)
+  const resetView = (focusId?: string) => {
+    const frame = viewport.current
+    const tree = frame?.firstElementChild as HTMLElement | null
+    if (!frame || !tree || !frame.clientWidth) return
+    let x = Math.max(0, (frame.clientWidth - tree.offsetWidth) / 2 - tree.offsetLeft)
+    let y = Math.max(0, (frame.clientHeight - tree.offsetHeight) / 2 - tree.offsetTop)
+    if (focusId) {
+      const item = tree.querySelector(`[data-map-node="${CSS.escape(focusId)}"] .map-question`)
+      if (item) {
+        const box = item.getBoundingClientRect()
+        const bounds = tree.getBoundingClientRect()
+        const ratio = tree.offsetWidth / bounds.width
+        x = Math.min(x, frame.clientWidth - tree.offsetLeft - (box.right - bounds.left) * ratio - 16)
+        y = Math.min(y, frame.clientHeight - tree.offsetTop - (box.bottom - bounds.top) * ratio - 16)
+      }
+    }
+    setView({ x, y, scale: 1 })
+  }
+
   useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      const target = Array.from(viewport.current?.querySelectorAll<HTMLElement>('[data-map-node]') ?? [])
-        .find(item => item.dataset.mapNode === map.focusId)
-      const question = target?.querySelector('.map-question')
-      if (question) reveal(question)
+    const element = viewport.current
+    if (!element) return
+    const observer = new ResizeObserver(() => {
+      if (!manualView.current) resetView(map.focusId)
     })
-    return () => cancelAnimationFrame(frame)
+    observer.observe(element)
+    return () => observer.disconnect()
   }, [map.focusId])
 
   useEffect(() => {
@@ -164,10 +187,12 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   }, [])
 
   function pan(dx: number, dy: number) {
+    manualView.current = true
     setView(current => ({ ...current, x: current.x + dx, y: current.y + dy }))
   }
 
   function zoomBy(factor: number, x?: number, y?: number) {
+    manualView.current = true
     const element = viewport.current
     const content = element?.firstElementChild as HTMLElement | null
     const cx = x ?? (element?.clientWidth ?? 0) / 2 - (content?.offsetLeft ?? 0)
@@ -201,11 +226,11 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   return (
     <section className="knowledge-map" aria-label="思维导图">
       <header className="map-toolbar">
-        <h3>{map.title}</h3>
+        <h3 title={map.title}>{map.title}</h3>
         <div className="knowledge-actions">
           {job?.running ? <span className="map-status" role="status">正在总结 {job.finished}/{job.total}</span>
             : map.nodes.some(hasPendingSummary) && <button className="ghost-btn" onClick={() => void summarizeMap(map.id)}>继续生成摘要</button>}
-          <button className="ghost-btn" disabled={job?.running} onClick={() => {
+          <button className="ghost-btn danger" disabled={job?.running} onClick={() => {
             if (confirm('删除这张知识库导图？')) remove(map.id)
           }}>删除导图</button>
         </div>
@@ -230,11 +255,11 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           </ul>
         </div>
         <div className="map-navigation" role="group" aria-label="导图视图">
-          <button aria-label="缩小导图" disabled={view.scale <= 0.25} onClick={() => zoomBy(1 / 1.25)}>−</button>
-          <button aria-label="回到导图起点" title="回到起点" onClick={() => setView({ x: 0, y: 0, scale: 1 })}>
+          <button aria-label="缩小导图" disabled={view.scale <= 0.25} onClick={() => zoomBy(1 / 1.25)}><Icon name="minus" size={16} /></button>
+          <button aria-label="回到导图起点" title="回到起点" onClick={() => { manualView.current = false; resetView() }}>
             {Math.round(view.scale * 100)}%
           </button>
-          <button aria-label="放大导图" disabled={view.scale >= 2.5} onClick={() => zoomBy(1.25)}>+</button>
+          <button aria-label="放大导图" disabled={view.scale >= 2.5} onClick={() => zoomBy(1.25)}><Icon name="plus" size={16} /></button>
         </div>
       </div>
       {node && <MapDetails key={node.id} map={map} node={node} onClose={() => setSelected(null)} />}
@@ -257,17 +282,22 @@ export function KnowledgeLibrary() {
     <dialog ref={dialog} className="knowledge-dialog" aria-labelledby="knowledge-heading"
       onCancel={event => { event.preventDefault(); setOpen(false) }}>
       <header className="knowledge-header">
-        <h2 id="knowledge-heading">知识库</h2>
+        <h2 id="knowledge-heading"><Icon name="library" size={21} />知识库</h2>
         <button className="ghost-btn" onClick={() => setOpen(false)}>返回画布</button>
       </header>
       {saveError && <p className="knowledge-save-error" role="alert">{saveError}</p>}
       {open && (map ? <div className="knowledge-layout">
         <nav className="knowledge-topics" aria-label="对话导图">
           {maps.map(item => <button key={item.id} aria-current={item.id === current ? 'true' : undefined}
-            onClick={() => select(item.id)}>{item.title}</button>)}
+            onClick={() => select(item.id)}><Icon name="branch" size={16} /><span>{item.title}</span></button>)}
         </nav>
         <MapCanvas key={map.id} map={map} />
-      </div> : <p className="knowledge-empty">从讲解小窗的「⋯」菜单创建第一张思维导图。</p>)}
+      </div> : <div className="knowledge-empty">
+        <Icon name="branch" size={34} />
+        <h3>还没有思维导图</h3>
+        <p>打开讲解小窗的「⋯」菜单，选择「创建思维导图并导入知识库」。</p>
+        <p>之后的讲解和追问会自动同步到同一张导图。</p>
+      </div>)}
     </dialog>
   )
 }

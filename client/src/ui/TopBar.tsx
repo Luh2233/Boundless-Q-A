@@ -1,3 +1,4 @@
+import { Icon } from './Icon'
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import * as api from '../api'
@@ -69,10 +70,7 @@ export function TopBar() {
 
   const brand = (
     <>
-      <svg className="logo" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
-        <rect x="2.5" y="3" width="10" height="10" rx="1.5" />
-        <rect x="7.5" y="7.5" width="10" height="10" rx="1.5" fill="var(--card-bg)" />
-      </svg>
+      <img className="logo" src="/wujie-tab-icon.png" alt="" width="30" height="30" />
       无界问答
     </>
   )
@@ -86,12 +84,12 @@ export function TopBar() {
       {doc && <span className="doc-name">{doc.title}</span>}
 
       <div className="topbar-right">
-        <button className="pill-btn" onClick={() => useLibrary.getState().setOpen(true)}>知识库</button>
+        <button className="pill-btn" onClick={() => useLibrary.getState().setOpen(true)}><Icon name="library" />知识库</button>
         <div className="dropdown" ref={historyRef}>
-          <button className="pill-btn" aria-expanded={historyOpen} onClick={() => toggleMenu('history')}>对话</button>
+          <button className="pill-btn" aria-expanded={historyOpen} onClick={() => toggleMenu('history')}><Icon name="chat" />对话<Icon name="down" size={13} /></button>
           {historyOpen && (
             <div className="dropdown-menu conversation-menu">
-              <button className="dropdown-item primary" onClick={() => { switchConversation(); setMenu(null) }}>新建对话</button>
+              <button className="dropdown-item primary" onClick={() => { switchConversation(); setMenu(null) }}><Icon name="plus" size={16} />新建对话</button>
               <div className="dropdown-sep" />
               {!conversations.length && !visibleDocHistory.length && <div className="dropdown-empty">{listStatus || '暂无历史对话'}</div>}
               {conversations.map(item => (
@@ -102,7 +100,7 @@ export function TopBar() {
                   </button>
                   <button className="doc-del" aria-label={`删除对话：${item.title}`} onClick={() => {
                     if (confirm(`删除对话「${item.title}」及其讲解小窗？`)) deleteConversation(item.id)
-                  }}>×</button>
+                  }}><Icon name="close" size={15} /></button>
                 </div>
               ))}
               {visibleDocHistory.length > 0 && (
@@ -125,11 +123,11 @@ export function TopBar() {
           )}
         </div>
         <div className="dropdown" ref={menuRef}>
-          <button className="pill-btn" aria-expanded={menuOpen} onClick={() => toggleMenu('docs')}>文档 ▾</button>
+          <button className="pill-btn" aria-expanded={menuOpen} title="文档" onClick={() => toggleMenu('docs')}><Icon name="folder" />文档<Icon name="down" size={13} /></button>
           {menuOpen && (
             <div className="dropdown-menu">
               <button className="dropdown-item primary" onClick={() => fileRef.current?.click()}>
-                ＋ 导入 PDF…
+                <Icon name="upload" size={16} />导入 PDF…
               </button>
               <div className="dropdown-sep" />
               {docs.length === 0 && <div className="dropdown-empty">{listStatus || '暂无文档'}</div>}
@@ -142,7 +140,7 @@ export function TopBar() {
                   </button>
                   <button
                     className="doc-del"
-                    title="删除文档"
+                    title="删除文档" aria-label={`删除文档：${d.title}`}
                     onClick={async e => {
                       e.stopPropagation()
                       if (!confirm(`删除文档「${d.title}」及其全部讲解？`)) return
@@ -155,18 +153,19 @@ export function TopBar() {
                         useStore.getState().setToast('删除文档失败，请重试。', 'error')
                       }
                     }}
-                  >✕</button>
+                  ><Icon name="close" size={15} /></button>
                 </div>
               ))}
             </div>
           )}
         </div>
-        <button className="pill-btn" onClick={() => setSettingsOpen(true)} title="模型设置">⚙ 设置</button>
-        <button className="pill-btn" onClick={() => setHelpOpen(true)} title="帮助">?</button>
+        <span className="tool-separator" />
+        <button className="pill-btn tool" title="模型设置" aria-label="设置" onClick={() => setSettingsOpen(true)}><Icon name="settings" size={20} /></button>
+        <button className="pill-btn tool" title="操作帮助" aria-label="帮助" onClick={() => setHelpOpen(true)}><Icon name="help" size={19} /></button>
       </div>
 
       <input
-        ref={fileRef}
+        id="pdf-upload" ref={fileRef}
         type="file"
         accept="application/pdf,.pdf"
         style={{ display: 'none' }}

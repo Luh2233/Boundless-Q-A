@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import type { Card } from '../types'
 import { useStore } from '../store'
+import { Icon } from '../ui/Icon'
 import { CardBody } from './CardBody'
 import { activeKnowledgeMapId, useLibrary } from '../knowledge/library'
 import { animateBranchClose } from './animateBranchClose'
@@ -23,6 +24,7 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
   const locateMark = useStore(s => s.locateMark)
   const menuOpen = useStore(s => s.cardMenuFor === card.id)
   const setCardMenuFor = useStore(s => s.setCardMenuFor)
+  const [entering] = useState(card.status === 'streaming')
   const [dragging, setDragging] = useState(false)
   const bumpEdges = useStore(s => s.bumpEdges)
   const [q, setQ] = useState('')
@@ -98,7 +100,7 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
     requestAnimationFrame(() => {
       if (document.activeElement !== document.body) return
       const parent = card.parentId && stage?.querySelector<HTMLElement>(`[data-card-root="${card.parentId}"] .card-title`)
-      const fallback = document.querySelector<HTMLElement>('.question-form input') ?? document.querySelector<HTMLElement>('.brand')
+      const fallback = document.querySelector<HTMLElement>('.question-form textarea') ?? document.querySelector<HTMLElement>('.brand')
       const next = parent || fallback
       next?.focus({ preventScroll: true })
     })
@@ -110,7 +112,7 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
   return (
     <div
       ref={rootRef}
-      className={`card d${depth}${dragging ? ' dragging' : ''}${active ? ' card-active' : ''}${menuOpen ? ' menu-open' : ''}`}
+      className={`card d${depth}${entering ? ' new-card' : ''}${dragging ? ' dragging' : ''}${active ? ' card-active' : ''}${menuOpen ? ' menu-open' : ''}`}
       data-card-root={card.id}
       style={{ left: card.x, top: card.y, width: card.width, height: card.height }}
       onPointerDownCapture={() => useStore.setState({ activeCardId: card.id })}
@@ -135,14 +137,14 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
       {menuOpen && (
         <div className="card-menu" onMouseDown={e => e.stopPropagation()}>
           {card.sourceMarkId && (
-            <button onClick={() => { locateMark(card.sourceMarkId!); setCardMenuFor(null) }}>⌖ 定位原文标注</button>
+            <button onClick={() => { locateMark(card.sourceMarkId!); setCardMenuFor(null) }}><Icon name="locate" size={16} />定位原文标注</button>
           )}
           <button disabled={card.status !== 'done'} onClick={() => {
             setCardMenuFor(null)
             useLibrary.getState().importConversation(card.id)
-          }}>{useLibrary.getState().maps.some(map => map.id === activeKnowledgeMapId()) ? '更新知识库导图' : '创建思维导图并导入知识库'}</button>
-          <button onClick={() => setCardFontScale(card.id, -0.1)}>缩小文字</button>
-          <button onClick={() => setCardFontScale(card.id, 0.1)}>放大文字</button>
+          }}><Icon name="branch" size={16} />{useLibrary.getState().maps.some(map => map.id === activeKnowledgeMapId()) ? '更新知识库导图' : '创建思维导图并导入知识库'}</button>
+          <button onClick={() => setCardFontScale(card.id, -0.1)}><Icon name="minus" size={16} />缩小文字</button>
+          <button onClick={() => setCardFontScale(card.id, 0.1)}><Icon name="plus" size={16} />放大文字</button>
         </div>
       )}
 
@@ -161,7 +163,7 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
             placeholder="继续追问…"
             onChange={e => setQ(e.target.value)}
             onKeyDown={e => {
-              if (e.key === 'Enter') { e.stopPropagation(); sendFollowup() }
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) sendFollowup()
               e.stopPropagation()
             }}
           />

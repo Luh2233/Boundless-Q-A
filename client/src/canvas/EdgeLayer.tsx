@@ -4,7 +4,7 @@ import { elWorldRect, clamp } from '../geom'
 
 interface EdgePath {
   id: string
-  markId: string
+  fresh: boolean
   cardId: string
   d: string
   ax: number
@@ -55,7 +55,7 @@ function computeEdges(layer: SVGSVGElement): EdgePath[] {
     const cp = Math.max(18, Math.abs(bx - bend) * 0.42) * direction
     out.push({
       id: m.id,
-      markId: m.id,
+      fresh: Date.now() - m.createdAt < 500,
       cardId,
       d: `M ${ax.toFixed(1)} ${ay.toFixed(1)} H ${bend.toFixed(1)} C ${(bend + cp).toFixed(1)} ${ay.toFixed(1)}, ${(bx - cp).toFixed(1)} ${by.toFixed(1)}, ${bx.toFixed(1)} ${by.toFixed(1)}`,
       ax, ay, bx, by,
@@ -87,9 +87,9 @@ export function EdgeLayer() {
   return (
     <svg ref={layer} aria-hidden="true" className="edge-layer" style={{ overflow: 'visible' }}>
       {paths.map(p => {
-        const active = hover?.cardId === p.cardId || hover?.markId === p.markId
+        const active = hover?.cardId === p.cardId || hover?.markId === p.id
         return (
-          <g key={p.id} data-edge-card={p.cardId} className={`edge${active ? ' active' : ''}`}>
+          <g key={p.id} data-edge-card={p.cardId} className={`edge${active ? ' active' : ''}${p.fresh ? ' tracing' : ''}`}>
             <path d={p.d} />
             <circle cx={p.ax} cy={p.ay} r={3.2} className="edge-dot" />
             <circle cx={p.bx} cy={p.by} r={2.4} className="edge-dot end" />

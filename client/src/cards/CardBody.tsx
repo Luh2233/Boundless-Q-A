@@ -46,7 +46,7 @@ export function CardBody({ card }: { card: Card }) {
       className={`card-body selectable${done ? '' : ' streaming'}`}
       data-card-body={card.id}
       ref={bodyRef}
-      style={{ fontSize: `${15 * card.fontScale}px` }}
+      style={{ fontSize: `${16 * card.fontScale}px` }}
     >
       <Markdown key={done ? 'done' : 'generating'} source={card.content} />
       {card.status === 'streaming' && !card.content && (
