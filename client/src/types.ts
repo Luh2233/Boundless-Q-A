@@ -36,7 +36,33 @@ export interface Mark {
   v2?: boolean // pdf 标注：是否已按字形墨迹带收紧（旧数据加载时迁移）
 }
 
+export interface Source {
+  docId: string
+  version: string
+  id: string
+  page: number
+  offset: number
+  length: number
+  snippet: string
+  before: string
+  after: string
+}
+export interface ContextReport {
+  sources: Source[]
+  total: number
+  requests: number
+  limit: number | null
+  groups?: Record<string,number>
+  sizes?: number[]
+  covered?: number
+  usages?: {input?:number;output?:number;reasoning?:number}[]
+  mode?: string
+  conservative?: boolean
+  omitted?: number
+  notice?: string
+}
 export interface FollowUp {
+  report?: ContextReport
   digest?: { from: number; picks: number[] }
   q: string
   a: string
@@ -51,6 +77,7 @@ export interface CardMemo {
 }
 
 export interface Card {
+  report?: ContextReport
   id: string
   x: number
   y: number

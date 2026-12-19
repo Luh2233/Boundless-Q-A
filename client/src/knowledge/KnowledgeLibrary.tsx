@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Icon } from '../ui/Icon'
+import {listDocs} from '../api'
 import { Markdown } from '../cards/Markdown'
 import { zoomAround } from '../geom'
 import type { Viewport } from '../types'
@@ -44,6 +45,14 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
 })
 
 function MapDetails({ map, node, onClose }: { map: KnowledgeMap; node: KnowledgeNode; onClose: () => void }) {
+  const [missing,setMissing]=useState(false)
+  useEffect(()=>{
+    let live=true
+    if(map.id.startsWith('pdf:'))void listDocs().then(docs=>{
+      if(live)setMissing(!docs.some(d=>'pdf:'+d.id===map.id))
+    }).catch(()=>{})
+    return ()=>{live=false}
+  },[map.id])
   const update = useLibrary(s => s.update)
   const title = knowledgeQuestion(node, map.nodes.find(item => item.id === node.parentId))
   const [editing, setEditing] = useState(false)
@@ -77,8 +86,9 @@ function MapDetails({ map, node, onClose }: { map: KnowledgeMap; node: Knowledge
       </>}
       <details className="map-original">
         <summary>完整讲解与追问</summary>
-        <Markdown source={node.content || '导入时尚无完整讲解。'} />
-        {node.followups.map((entry, index) => <div key={index}><h4>{entry.q}</h4><Markdown source={entry.a} /></div>)}
+        {missing && <p>原 PDF 已删除，保留讲解与引用摘录。</p>}
+        <Markdown unavailable={missing} report={node.report} source={node.content || '导入时尚无完整讲解。'} />
+        {node.followups.map((entry, index) => <div key={index}><h4>{entry.q}</h4><Markdown unavailable={missing} source={entry.a} report={entry.report} /></div>)}
       </details>
     </aside>
   )
@@ -269,6 +279,11 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
 
 export function KnowledgeLibrary() {
   const { maps, open, current, saveError, setOpen, select } = useLibrary()
+  useEffect(()=>{
+    const close=()=>setOpen(false)
+    window.addEventListener('wujie-close-library',close)
+    return ()=>window.removeEventListener('wujie-close-library',close)
+  },[setOpen])
   const dialog = useRef<HTMLDialogElement>(null)
   const map = maps.find(item => item.id === current)
 

@@ -48,7 +48,7 @@ export function CardBody({ card }: { card: Card }) {
       ref={bodyRef}
       style={{ fontSize: `${16 * card.fontScale}px` }}
     >
-      <Markdown key={done ? 'done' : 'generating'} source={card.content} />
+      <Markdown key={done ? 'done' : 'generating'} source={card.content} report={card.report} />
       {card.status === 'streaming' && !card.content && (
         <div className="card-loading">
           <span className="dot" /><span className="dot" /><span className="dot" />
@@ -64,7 +64,7 @@ export function CardBody({ card }: { card: Card }) {
             <div className="followup" key={i} data-turn={i + 1} data-pending={f.pending || f.failed ? true : undefined}>
               <div className="fu-q" title={`卡片 #${card.id} · 第 ${i + 1} 轮`}>问 · {f.q}</div>
               <div className="fu-a">
-                <Markdown source={f.a} />
+                <Markdown source={f.a} report={f.report} />
                 {f.pending && !f.a && <div className="card-loading small"><span className="dot" /><span className="dot" /><span className="dot" /></div>}
               </div>
             </div>

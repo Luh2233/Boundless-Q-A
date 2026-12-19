@@ -143,7 +143,7 @@ export function TopBar() {
                     title="删除文档" aria-label={`删除文档：${d.title}`}
                     onClick={async e => {
                       e.stopPropagation()
-                      if (!confirm(`删除文档「${d.title}」及其全部讲解？`)) return
+                      if (!confirm(`删除文档「${d.title}」及其全部讲解？知识库已收藏的讲解和引用摘录会保留，无法再跳转到原文。`)) return
                       try {
                         await api.deleteDoc(d.id)
                         if (d.id === useStore.getState().doc?.id) closeDoc(false)

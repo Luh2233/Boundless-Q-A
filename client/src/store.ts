@@ -111,6 +111,7 @@ interface Store {
 
 /* ---------- 流式增量缓冲（rAF 批量写入，避免每 token 一次渲染） ---------- */
 interface Reply {
+  report?: Card['report']
   cardId: string
   index?: number
   controller: AbortController
@@ -140,12 +141,13 @@ function applyReply(card: Card, reply: Reply, final: boolean): Card {
     followups[index] = error
       ? { ...entry, a: `⚠️ ${error}`, pending: false, failed: true }
       : { ...entry, a: entry.a + buffer, pending: !final }
+    if(reply.report) followups[index].report=reply.report
     return { ...card, followups }
   }
   const content = card.content + buffer
-  if (!final) return { ...card, content }
+  if (!final) return { ...card, content, report:reply.report }
   return {
-    ...card, content, memo: memo ?? null, error, status: error ? 'error' : 'done',
+    ...card, content, report:reply.report, memo: memo ?? null, error, status: error ? 'error' : 'done',
     title: card.sourceMarkId && !card.question ? memo?.summary || card.title : card.title,
   }
 }
@@ -168,6 +170,8 @@ async function generateCard(cardId: string, payload: api.ExplainPayload | api.Fo
   const reply: Reply = { cardId, index, buffer: '', controller: new AbortController() }
   activeRequests.add(reply)
   const callbacks = {
+    onContext(report: Card['report']) { reply.report=report },
+    onProgress(text: string) { if(!signal.aborted) useStore.getState().setToast(text) },
     onDelta(text: string) {
       if (reply.controller.signal.aborted) return
       reply.buffer += text
@@ -349,7 +353,7 @@ function newCard(st: Store, text: string, place: { x: number; y: number }, paren
 }
 
 export const completedFollowups = (card: Card) =>
-  card.followups.filter(f => !f.pending && !f.failed).map(({ q, a }) => ({ q, a }))
+  card.followups.filter(f => !f.pending && !f.failed).map(({ q, a, report }) => report ? { q, a, report } : { q, a })
 
 /* ---------- 视口补间 ---------- */
 let tweenRaf = 0

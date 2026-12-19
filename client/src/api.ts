@@ -22,9 +22,12 @@ export const uploadPdf = (file: File) =>
     return (await r.json()) as { id: string; duplicate: boolean }
   })
 
-async function transfer(value: unknown): Promise<RequestInit> {
+function transfer(value: unknown): RequestInit | Promise<RequestInit> {
   const body = JSON.stringify(value)
   if (body.length < 3_000_000) return { method:'POST', headers:{'Content-Type':'application/json'}, body }
+  return framed(body)
+}
+async function framed(body:string):Promise<RequestInit>{
   const bytes = new TextEncoder().encode(body)
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
   const digest = Array.from(hash, b=>b.toString(16).padStart(2,'0')).join('')
@@ -78,9 +81,11 @@ export const disconnectChatGPT = () =>
 
 /* ---------- SSE 流式 ---------- */
 
-import { confirmReading } from './context/confirm'
-import type { ReadingPlan } from './context/confirm'
+import { confirmReading } from './context/confirm.ts'
+import type { ReadingPlan } from './context/confirm.ts'
 interface StreamCbs {
+  onContext?: (report: import('./types').ContextReport) => void
+  onProgress?: (text: string) => void
   onDelta: (t: string) => void
   onDone?: () => void
   onError?: (msg: string) => void
@@ -89,8 +94,9 @@ interface StreamCbs {
 async function readSSE(url: string, body: object, cbs: StreamCbs, onMemo?: (m: CardMemo) => void, signal?: AbortSignal): Promise<void> {
   let res: Response
   try {
+    const request = transfer(body)
     res = await fetch(url, {
-      ...await transfer(body),
+      ...(request instanceof Promise ? await request : request),
       signal,
     })
   } catch (e) {
@@ -114,7 +120,9 @@ async function readSSE(url: string, body: object, cbs: StreamCbs, onMemo?: (m: C
         if (choice !== 'read') return cbs.onError?.(choice==='reduce'?'请重新划选较小的范围。':'已取消分批阅读，未发送给模型。')
         return readSSE(url,{...body,readingToken:plan.token},cbs,onMemo,signal)
       }
-      if (ev.type === 'delta' && typeof ev.text === 'string') cbs.onDelta(ev.text)
+      if (ev.type === 'context') cbs.onContext?.(ev.report as import('./types').ContextReport)
+      else if (ev.type === 'progress') cbs.onProgress?.(`分批阅读中 · ${ev.done} / ${ev.count}`)
+      else if (ev.type === 'delta' && typeof ev.text === 'string') cbs.onDelta(ev.text)
       else if (ev.type === 'memo') onMemo?.(ev.memo as CardMemo)
       else if (ev.type === 'done') return cbs.onDone?.()
       else if (ev.type === 'error') return cbs.onError?.(String(ev.message || '生成失败'))

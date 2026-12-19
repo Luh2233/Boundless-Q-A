@@ -1,4 +1,26 @@
 /* ============ 无界问答 ============ */
+.md button.paper-cite {
+  display:inline-flex; align-items:center; vertical-align:middle; margin:0 .22em; padding:.18em .6em;
+  border:1px solid transparent; color:var(--accent); background:var(--accent-soft); border-radius:6px;
+  font:500 .75em/1.35 var(--sans); white-space:nowrap; cursor:pointer; user-select:none;
+}
+.md button.paper-cite:hover { border-color:var(--connector-ink); }
+.md button.paper-cite:disabled { opacity:.65; cursor:default }
+.pdf-zoom button.source-return { width:auto; padding:0 8px; font-size:13px; color:var(--accent) }
+::highlight(paper-source) { background-color:rgba(230,171,71,.39); }
+.reading-confirm { color:var(--ink); background:var(--paper); max-height:80vh; overflow:auto;
+  border:1px solid var(--card-border); border-radius:18px; width:min(416px,90vw); padding:22px; box-shadow:var(--lift); }
+.reading-confirm::backdrop { background:#1d302932 }
+.reading-confirm h3 { margin:0; font:600 20px var(--serif) }
+.reading-confirm p { color:var(--ink-2); line-height:1.65; margin:14px 0; font-size:14px }
+.reading-confirm > button.ghost-btn { margin-right:6px }
+.reading-confirm > button.ghost-btn:last-child { color:white; background:var(--accent) }
+.context-details header,.context-details dl div { display:flex; align-items:center; justify-content:space-between }
+.context-details select { max-width:100%; padding:6px 12px; background:var(--bg); color:inherit; border:1px solid var(--card-border); border-radius:7px; margin-top:16px }
+.context-details dl div { padding:6px 0; border-bottom:1px solid var(--hairline); font-variant-numeric:tabular-nums; font-size:14px }
+.source-result { display:block; width:100%; text-align:left; font:13px/1.6 var(--sans); padding:10px; color:var(--ink-2); overflow-wrap:anywhere; border-radius:8px }
+.source-result b { display:block; color:var(--accent) }
+.source-result:hover { background:var(--accent-soft) }
 
 :root {
   --bg: #f8f8f3;

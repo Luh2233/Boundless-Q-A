@@ -1,5 +1,6 @@
 import { PDF_MAX_HEIGHT, PDF_MIN_HEIGHT, pdfViewerHeight, useStore } from '../store'
 import { PdfPage } from './PdfPage'
+import { clearCitation, type ReturnPoint } from './citation'
 import type { Mark, PdfMarkPage } from '../types'
 import { bindPdfSelection } from './pdfPointerSelection'
 import { dragPointer } from '../canvas/pointerDrag'
@@ -19,6 +20,12 @@ export const PdfNode = memo(function PdfNode() {
   const movePdfNode = useStore(s => s.movePdfNode)
   const numPages = doc?.pages.length ?? 0
   const reader = useRef<HTMLDivElement>(null)
+  const [back,setBack]=useState<ReturnPoint|null>(null)
+  useEffect(()=>{
+    const remember=(e:Event)=>setBack(old=>old??(e as CustomEvent<ReturnPoint>).detail)
+    window.addEventListener('wujie-cite',remember)
+    return ()=>{window.removeEventListener('wujie-cite',remember); clearCitation()}
+  },[doc?.id])
   const jumpedTo = useRef<{ page: number; scrollTop: number } | null>(null)
   const [currentPage, setCurrentPage] = useState(1)
   const [pageInput, setPageInput] = useState<string | null>(null)
@@ -182,6 +189,12 @@ export const PdfNode = memo(function PdfNode() {
           <button type="button" aria-label="下一页" disabled={currentPage >= numPages} onClick={() => jump(String(currentPage + 1))}>›</button>
         </form>
         <div className="pdf-zoom">
+          {back && <button type="button" className="source-return" onClick={()=>{
+            clearCitation()
+            if(reader.current) reader.current.scrollTop=back.scroll
+            useStore.getState().setViewport(back.view)
+            setBack(null)
+          }}>返回原位</button>}
           <button type="button" aria-label="缩小 PDF" disabled={pdfNode.width <= 360} onClick={() => zoom(pdfNode.width / 1.2)}>−</button>
           <button type="button" aria-label="放大 PDF" disabled={pdfNode.width >= 1800} onClick={() => zoom(pdfNode.width * 1.2)}>+</button>
         </div>

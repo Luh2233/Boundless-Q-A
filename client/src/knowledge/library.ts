@@ -4,6 +4,7 @@ import { getConfig, summarizeKnowledge } from '../api.ts'
 import type { Card, FollowUp, Mark } from '../types'
 
 export interface KnowledgeNode {
+  report?: Card['report']
   id: string
   parentId: string | null
   question: string
@@ -110,6 +111,7 @@ function readNodes(cards: Card[], marks: Record<string, Mark>, previous: Knowled
       parentTitle: parent?.title ?? (sameParent ? old?.parentTitle : undefined),
       parentContent: parent?.content.slice(0, 4500) ?? (sameParent ? old?.parentContent : undefined),
       content: card.content,
+      report: card.report,
       followups: completedFollowups(card),
       points: '',
     }

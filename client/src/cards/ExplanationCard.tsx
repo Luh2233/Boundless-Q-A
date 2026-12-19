@@ -3,6 +3,7 @@ import type { Card } from '../types'
 import { useStore } from '../store'
 import { Icon } from '../ui/Icon'
 import { CardBody } from './CardBody'
+import { ContextDetails } from './ContextDetails'
 import { activeKnowledgeMapId, useLibrary } from '../knowledge/library'
 import { animateBranchClose } from './animateBranchClose'
 import { dragPointer } from '../canvas/pointerDrag'
@@ -108,6 +109,7 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
 
   const depth = Math.min(card.depth, 5)
   const title = card.title || card.sourceText || '讲解'
+  const [details,setDetails]=useState(false)
 
   return (
     <div
@@ -134,8 +136,10 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
         </div>
       </div>
 
+      {details && <ContextDetails card={card} close={()=>setDetails(false)} />}
       {menuOpen && (
         <div className="card-menu" onMouseDown={e => e.stopPropagation()}>
+          <button onClick={()=>{setCardMenuFor(null);setDetails(true)}}><Icon name="branch" size={16}/>上下文详情</button>
           {card.sourceMarkId && (
             <button onClick={() => { locateMark(card.sourceMarkId!); setCardMenuFor(null) }}><Icon name="locate" size={16} />定位原文标注</button>
           )}
