@@ -1,5 +1,6 @@
 import { branchPath, type Turn, type Workspace } from './path.ts'
 import { search } from './search.ts'
+import { memory } from './memory.ts'
 
 export type Kind = 'source' | 'root' | 'current' | 'parent' | 'path' | 'hit' | 'named' | 'compare' | 'constraint' | 'note' | 'notice'
 export interface Item { kind: Kind; id: string; n: number; q: string; a: string; excerpt?: string }
@@ -26,7 +27,9 @@ export function assemble(ws: Workspace, id: string, question: string) {
   const origin = path[0]?.source
   const pdf = origin?.kind === 'pdf' ? origin : undefined
   const { hits, named, comparisons, notices } = search(ws, path, question)
-  const recent = tip?.turns.filter(t => t.n && !named.some(v => v.id === id && v.n === t.n)).slice(-4) ?? []
+  const { constraints, notes, laterCorrection, superseded } = memory(path)
+  if (laterCorrection) notices.push('祖先卡片分叉后有更正，本分支未采用。涉及该前提时请提示用户回看。')
+  const recent = tip?.turns.filter(t => t.n && !superseded.has(t) && !named.some(v=>v.id===t.id && v.n===t.n)).slice(-4) ?? []
   const followups = recent.map(t => ({ q: t.q, a: excerpt(t.a, 3000) }))
   const context: BranchContext = {
     version: 1, items: [], recent: recent.map(t => t.n),
@@ -41,7 +44,7 @@ export function assemble(ws: Workspace, id: string, question: string) {
     if (!t || context.items.length >= 48 || remaining < 120) return
     const key = t.id + ':' + t.n
     if (used.has(key)) return
-    const q = excerpt(t.q, Math.min(1000, Math.floor(remaining / 2)))
+    const q = excerpt(t.q, Math.min(kind === 'note' ? 95 : kind === 'constraint' ? 330 : 1300, Math.floor(remaining / 2)))
     const a = excerpt(t.a, Math.min(max, remaining - q.length), needle)
     const selection = !t.n && selections.get(t.id)
     const quote = selection ? excerpt(selection, 320) : undefined
@@ -59,13 +62,15 @@ export function assemble(ws: Workspace, id: string, question: string) {
   }
   add('current', tip?.turns[0], 5200, question)
   add('root', path[0]?.turns[0], 1700)
-  for (const hit of hits.filter(({t})=>!used.has(t.id+':'+t.n)).slice(0,3)) {
+  for (const t of constraints.filter(t=>!used.has(t.id+':'+t.n)).slice(0,6)) add('constraint',t,140)
+  for (const hit of hits.filter(({t})=>!used.has(t.id+':'+t.n) && !superseded.has(t)).slice(0,3)) {
     add('hit', hit.t, 2200, hit.needle)
   }
-  for (const t of parent?.turns.slice(-2).reverse() ?? []) add('parent', t, 1500)
+  for (const t of parent?.turns.slice(-2).reverse() ?? []) if (!superseded.has(t)) add('parent', t, 1500)
   for (const step of path.slice(0, -1).reverse()) {
     add('path', step.turns[0], 330)
     add('path', step.turns.find(t => step.selected.includes(t.n)), 330)
   }
+  for (const t of notes.slice(0,6)) add('note',t,135)
   return { context, followups }
 }

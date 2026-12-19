@@ -1339,6 +1339,8 @@ button { transition: color .14s, background-color .14s, border-color .14s; }
 .modal input:focus { border-color: var(--accent); }
 
 .model-settings { max-height: 94dvh; overflow: auto; }
+.model-settings .memory-mode { display: flex; align-items: center; gap: 8px; line-height: 1.6; }
+.model-settings .memory-mode input { width: auto; accent-color: var(--accent); }
 .model-settings select {
   width: 100%;
   border: 1px solid var(--card-border);

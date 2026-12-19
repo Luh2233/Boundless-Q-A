@@ -37,6 +37,7 @@ export interface Mark {
 }
 
 export interface FollowUp {
+  digest?: { from: number; picks: number[] }
   q: string
   a: string
   pending?: boolean

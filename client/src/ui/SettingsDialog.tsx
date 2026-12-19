@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
 import * as api from '../api'
+import { compressionMode, setCompressionMode } from '../context/memory'
 
 export function SettingsDialog() {
   const open = useStore(s => s.settingsOpen)
@@ -12,6 +13,7 @@ const effortLabels: Record<string, string> = {
 }
 
 function ModelSettingsDialog() {
+  const [compression, setCompression] = useState(compressionMode)
   const setSettingsOpen = useStore(s => s.setSettingsOpen)
   const setToast = useStore(s => s.setToast)
   const [baseUrl, setBaseUrl] = useState('')
@@ -191,6 +193,11 @@ function ModelSettingsDialog() {
           </div>}
           {loginId && <p className="modal-desc" role="status">在新标签页完成授权，然后返回这里。</p>}
         </>}
+        <label className="memory-mode">
+          <input type="checkbox" checked={compression === mode} disabled={!!busy}
+            onChange={e => setCompression(e.target.checked ? mode : null)} />
+          用当前模型筛选长期记忆（每批会额外消耗额度）
+        </label>
         {notice && <p className="model-notice" role="status">{notice}</p>}
         {failure && <p className="model-notice error" role="alert">{failure}</p>}
         <div className="modal-actions">
@@ -214,6 +221,7 @@ function ModelSettingsDialog() {
           <button className="ghost-btn" onClick={() => setSettingsOpen(false)}>取消</button>
           <button className="primary-btn" disabled={!canSubmit} onClick={() => void run('save', async () => {
             await api.saveConfig(patch)
+            setCompressionMode(compression === mode ? mode : null)
             setToast('设置已保存')
             setSettingsOpen(false)
           })}>保存</button>

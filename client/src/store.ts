@@ -8,6 +8,7 @@ import type { AnchorRect } from './marks/pdfSelection.ts'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import { assemble, excerpt } from './context/assemble.ts'
 import { captureFork } from './context/path.ts'
+import { cancelCompression, compress } from './context/memory.ts'
 
 /* pdf.js 的文档代理放在模块级（不可序列化，不入 store） */
 export const pdfRef: { pdf: PDFDocumentProxy | null } = { pdf: null }
@@ -122,6 +123,7 @@ const activeRequests = new Set<Reply>()
 let flushRaf = 0
 
 function cancelRequests(ids?: ReadonlyMap<string, number>) {
+  cancelCompression(ids)
   for (const reply of activeRequests) {
     if (ids && !ids.has(reply.cardId)) continue
     activeRequests.delete(reply)
@@ -184,6 +186,13 @@ async function generateCard(cardId: string, payload: api.ExplainPayload | api.Fo
   }))
   if (index !== undefined && reply.error) useStore.getState().setToast(`追问失败：${reply.error}`, 'error')
   touchPersist()
+  if (index !== undefined && !reply.error) {
+    const current = () => useStore.getState().cards[cardId]
+    void compress(current(), current, card => {
+      useStore.setState(s => ({ cards: { ...s.cards, [cardId]: card } }))
+      touchPersist()
+    })
+  }
 }
 
 /* ---------- 持久化（防抖 + 页面隐藏/关闭时立即冲刷） ---------- */

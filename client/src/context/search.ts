@@ -42,7 +42,7 @@ export function search(ws: Workspace, path: Step[], question: string) {
   const tip = path.at(-1)!
   const turns = path.flatMap(p => p.turns).reverse()
   const notices: string[] = []
-  const explicit = new Set(Array.from(question.matchAll(/(?:卡片\s*#?\s*|#)(\d+)(?!\d)/g), m=>m[1]).slice(0,3))
+  const explicit = new Set(Array.from(question.matchAll(/(?:卡片\s*#?\s*|#)(\d{1,16})(?!\d)/g), m=>m[1]).slice(0,3))
   const quote = question.match(/[“「『"]([^”」』"]{2,100})[”」』"]/)?.[1]
   const compare = /比较|对比|区别|相比|联系|另一张|其他分支|之前那张/.test(question)
   if (compare || (quote && !turns.some(t=>t.a.includes(quote) || t.q.includes(quote)))) {
@@ -64,7 +64,10 @@ export function search(ws: Workspace, path: Step[], question: string) {
     const dest = (t:Turn) => turns.some(x=>x.id===id && x.n===t.n) ? named : comparisons
     dest(target).push(target)
     if (!turnNumber && all.length>1) {
-      const best = rank(all.slice(1).reverse(), question)[0]?.t ?? all.at(-1)!
+      const options = turns.some(t=>t.id===id) && !compare && !/后来|之后/.test(question)
+        ? turns.filter(t=>t.id===id && t.n) : all.slice(1).reverse()
+      if (!options.length) continue
+      const best = rank(options, question)[0]?.t ?? options[0]
       dest(best).push(best)
     }
   }
