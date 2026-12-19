@@ -38,13 +38,14 @@ export function QuestionComposer() {
       <form className="question-form" onSubmit={event => {
         event.preventDefault()
         if (!question.trim()) return
+        if (question.trim().length > 2000) return useStore.getState().setToast('请缩短问题至 2000 字以内。', 'error')
         void ask(question)
         setQuestion('')
       }}>
         <textarea
           aria-label="输入你的问题" rows={1}
           placeholder={empty ? '输入问题，或将 PDF 拖到这里…' : '输入新问题…'}
-          value={question} maxLength={2000}
+          value={question}
           onChange={event => setQuestion(event.target.value)}
           onKeyDown={event => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return

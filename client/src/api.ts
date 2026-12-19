@@ -1,4 +1,5 @@
 import { modelEvents } from '../../shared/events.mjs'
+import type { BranchContext } from './context/assemble.ts'
 import type { DocMeta, SavedState, CardMemo, FollowUp } from './types'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -100,6 +101,7 @@ async function readSSE(url: string, body: unknown, cbs: StreamCbs, onMemo?: (m: 
 }
 
 export interface ExplainPayload {
+  context?: BranchContext
   docId?: string
   selectionText?: string
   sourceDesc: string
@@ -115,6 +117,7 @@ export const streamExplain = (payload: ExplainPayload, cbs: StreamCbs, onMemo?: 
   readSSE('/api/explain', payload, cbs, onMemo, signal)
 
 export interface FollowupPayload {
+  context?: BranchContext
   docId?: string
   cardId: string
   question: string

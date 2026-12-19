@@ -6,7 +6,7 @@ import { unwrapMark, wrapRangeWithMark } from './marks/wrapRange.ts'
 import { buildPdfMarkFromRange } from './marks/pdfSelection.ts'
 import type { AnchorRect } from './marks/pdfSelection.ts'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
-import { contextAround } from './lib/text.ts'
+import { assemble, excerpt } from './context/assemble.ts'
 import { captureFork } from './context/path.ts'
 
 /* pdf.js 的文档代理放在模块级（不可序列化，不入 store） */
@@ -333,28 +333,6 @@ function newCard(st: Store, text: string, place: { x: number; y: number }, paren
 
 export const completedFollowups = (card: Card) =>
   card.followups.filter(f => !f.pending && !f.failed).map(({ q, a }) => ({ q, a }))
-
-function buildCardsIndex(st: Store) {
-  return Object.values(st.cards)
-    .filter(c => c.status === 'done' && c.content)
-    .map(c => ({
-      id: +c.id,
-      depth: c.depth,
-      summary: c.memo?.summary || c.title || '讲解',
-      concepts: c.memo?.concepts || [],
-    }))
-}
-
-function ancestorChain(st: Store, cardId: string): { id: string; content: string; sourceText: string }[] {
-  const out: { id: string; content: string; sourceText: string }[] = []
-  let cur: Card | undefined = st.cards[cardId]
-  let guard = 0
-  while (cur && guard++ < 4) {
-    out.unshift({ id: cur.id, content: cur.content, sourceText: cur.sourceText })
-    cur = cur.parentId ? st.cards[cur.parentId] : undefined
-  }
-  return out
-}
 
 /* ---------- 视口补间 ---------- */
 let tweenRaf = 0
@@ -683,7 +661,8 @@ export const useStore = create<Store>((set, get) => ({
   bumpEdges: () => useStore.setState(s => ({ edgesVersion: s.edgesVersion + 1 })),
 
   ask: async raw => {
-    const question = raw.trim().slice(0, 2000)
+    const question = raw.trim()
+    if (question.length > 2000) return get().setToast('请缩短问题至 2000 字以内。', 'error')
     const st = get()
     if (!question || st.doc) return
     const stage = document.getElementById('stage')
@@ -699,11 +678,12 @@ export const useStore = create<Store>((set, get) => ({
     set({ cards: { ...st.cards, [card.id]: card }, cardSeq: +card.id, conversations })
     touch()
     if (Object.keys(st.cards).length || CARD_DEFAULT_WIDTH * st.viewport.scale > r.width - 32) get().locateCard(card.id)
-    await generateCard(card.id, { question, sourceDesc: '用户提问', cards: buildCardsIndex(st), ancestors: [] })
+    await generateCard(card.id, { question, sourceDesc: '用户提问', cards: [], ancestors: [], context: assemble(get(), card.id, question).context })
   },
 
   explainFromSelection: async raw => {
-    const question = raw.trim().slice(0, 2000)
+    const question = raw.trim()
+    if (question.length > 2000) return get().setToast('请缩短问题至 2000 字以内。', 'error')
     const st = get()
     const tb = st.selectionToolbar
     if (!tb || !question || !tb.range.commonAncestorContainer.isConnected) return
@@ -775,20 +755,19 @@ export const useStore = create<Store>((set, get) => ({
 
     await generateCard(card.id, {
       docId: st.doc?.id,
-      selectionText: text,
+      selectionText: excerpt(text, 4000),
       question,
       sourceDesc: owner.type === 'pdf' ? `论文第${owner.page}页` : `卡片#${owner.cardId} 的讲解内容`,
       page: owner.type === 'pdf' ? owner.page : undefined,
-      contextText: owner.type === 'pdf'
-        ? contextAround(st.doc?.pages[owner.page - 1]?.text || '', text)
-        : contextAround(st.cards[owner.cardId].content, text),
+      context: assemble(get(), card.id, question).context,
       sourceCardId: parentId ?? undefined,
-      cards: buildCardsIndex(st),
-      ancestors: parentId ? ancestorChain(st, parentId) : [],
+      cards: [],
+      ancestors: [],
     })
   },
 
   followup: async (cardId, question) => {
+    if (question.length > 2000) return get().setToast('请缩短问题至 2000 字以内。', 'error')
     const st = get()
     const card = st.cards[cardId]
     if (card?.status !== 'done' || !question.trim()) return
@@ -804,11 +783,11 @@ export const useStore = create<Store>((set, get) => ({
       docId: st.doc?.id,
       cardId,
       question,
-      content: card.content,
+      content: excerpt(card.content, 1200),
       sourceText: card.sourceText,
       memo: card.memo?.summary,
-      followups: completedFollowups(card),
-      cards: buildCardsIndex(st),
+      ...assemble(st, cardId, question),
+      cards: [],
     }, idx)
   },
 

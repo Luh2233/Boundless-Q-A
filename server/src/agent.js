@@ -4,6 +4,7 @@
 // 注意本模块只做「上下文装配 + 输出结构化」，不发起任何模型调用；
 // 流式转发与 hold-back 由 index.js 通过 createMemoGate() 驱动。
 
+import { branchMessages } from './context.js';
 export const MEMO_MARKER = '---MEMO---';
 
 /* 输入规模上限：客户端可提交任意内容，服务端必须自己封顶，否则 prompt 会被灌爆。 */
@@ -21,9 +22,8 @@ const LIMITS = {
 const SYSTEM_EXPLAIN = `你是「无界问答」画布上的论文讲解智能体。用户正在一张无限画布上阅读论文：他会划选论文原文、或划选你之前生成的讲解内容，请你针对选段生成一张新的讲解卡片。
 
 ## 你掌握的材料
-- 论文全文（按页编号提供，篇幅较长时可能只给选段所在页与首尾页）
-- 画布上已有讲解卡片的记忆索引（每张卡片有编号、摘要与关键词）
-- 若选段来自某张讲解卡片，会提供那张卡片及其上层卡片的完整内容
+- 论文全文或有页码的节选，以实际提供的证据为准
+- 画布记忆中相关卡片的摘要或原问答，可能只提供节选
 
 ## 讲解要求
 1. 若有用户的问题，开头直接回答问题，之后只展开回答所需的选段细节。若只有选段，用一句加粗的话讲明选段的核心意思。
@@ -91,7 +91,10 @@ function memoryIndex(cards) {
   return `【画布上已有的讲解记忆】\n${rows.join('\n')}`;
 }
 
-export function buildExplainMessages(doc, req = {}) {
+export function buildExplainMessages(doc, req = {}, budget) {
+  if (req.context?.version === 1 && process.env.WUJIE_LEGACY_CONTEXT !== '1') {
+    return branchMessages(doc ? SYSTEM_EXPLAIN : SYSTEM_QUESTION, doc, req, budget);
+  }
   const selectionText = str(req.selectionText);
   const question = clip(req.question, LIMITS.question).trim();
   if (!selectionText.trim() && !question) throw new Error('缺少选段内容或问题');
@@ -124,7 +127,10 @@ export function buildExplainMessages(doc, req = {}) {
   ];
 }
 
-export function buildFollowupMessages(doc, req = {}) {
+export function buildFollowupMessages(doc, req = {}, budget) {
+  if (req.context?.version === 1 && process.env.WUJIE_LEGACY_CONTEXT !== '1') {
+    return branchMessages(SYSTEM_FOLLOWUP, doc, req, budget);
+  }
   const question = clip(req.question, LIMITS.question).trim();
   if (!question) throw new Error('缺少追问内容');
 

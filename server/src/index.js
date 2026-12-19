@@ -1,4 +1,5 @@
 import express from 'express';
+import { budgetFor } from './context.js';
 import fs from 'node:fs';
 import { chatStream, chatOnce } from './llm.js';
 import { readKnowledgeOutput } from './knowledge.js';
@@ -387,16 +388,16 @@ app.post('/api/knowledge/summarize', route(async (req, res) => {
 
 const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(async (req, res) => {
   const body = req.body || {};
+  const cfg = await store.getConfig();
   let messages;
   try {
     const doc = body.docId ? await store.getDoc(body.docId) : null;
-    messages = buildMessages(doc, body);
+    messages = buildMessages(doc, body, budgetFor(cfg));
   } catch (err) {
     if (err instanceof InvalidIdError) return res.status(400).json({ error: '无效的文档 ID' });
     return res.status(400).json({ error: failMessage(err) });
   }
 
-  const cfg = await store.getConfig();
   if (cfg.mode === 'chatgpt') requireLocalChatGPT(req);
   sseInit(res);
   if (cfg.mode === 'api' && !cfg.apiKey) {

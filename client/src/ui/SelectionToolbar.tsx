@@ -39,7 +39,7 @@ function SelectionQuestion({ selection }: { selection: SelectionPayload }) {
       <div className="sel-quote" title={selection.text}>{selection.text}</div>
       <div className="sel-form-row">
         <input aria-label="关于这段文字的问题" placeholder="这段里，你想弄懂什么？"
-          value={question} maxLength={2000} onChange={event => setQuestion(event.target.value)}
+          value={question} onChange={event => setQuestion(event.target.value)}
           onKeyDown={event => {
             if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault()
           }} />
