@@ -1,7 +1,8 @@
 import { branchPath, type Turn, type Workspace } from './path.ts'
+import { search } from './search.ts'
 
 export type Kind = 'source' | 'root' | 'current' | 'parent' | 'path' | 'hit' | 'named' | 'compare' | 'constraint' | 'note' | 'notice'
-export interface Item { kind: Kind; id: string; n: number; q: string; a: string }
+export interface Item { kind: Kind; id: string; n: number; q: string; a: string; excerpt?: string }
 export interface BranchContext {
   version: 1
   pages?: { page: number; offset?: number; length?: number }[]
@@ -24,7 +25,8 @@ export function assemble(ws: Workspace, id: string, question: string) {
   const tip = path.at(-1)
   const origin = path[0]?.source
   const pdf = origin?.kind === 'pdf' ? origin : undefined
-  const recent = tip?.turns.filter(t => t.n).slice(-4) ?? []
+  const { hits, named, comparisons, notices } = search(ws, path, question)
+  const recent = tip?.turns.filter(t => t.n && !named.some(v => v.id === id && v.n === t.n)).slice(-4) ?? []
   const followups = recent.map(t => ({ q: t.q, a: excerpt(t.a, 3000) }))
   const context: BranchContext = {
     version: 1, items: [], recent: recent.map(t => t.n),
@@ -32,6 +34,8 @@ export function assemble(ws: Workspace, id: string, question: string) {
     quote: pdf && excerpt(pdf.text, 4000),
   }
   const used = new Set(recent.map(t => t.id + ':' + t.n))
+  const selections = new Map(path.filter(p=>p.source?.kind==='card').map(p=>[p.card.id,p.source!.text]))
+  if (notices.length) context.items.push({ kind:'notice', id, n:0, q:'', a:notices.join(' ') })
   let remaining = 36000
   function add(kind: Kind, t: Turn | undefined, max: number, needle = '') {
     if (!t || context.items.length >= 48 || remaining < 120) return
@@ -39,10 +43,14 @@ export function assemble(ws: Workspace, id: string, question: string) {
     if (used.has(key)) return
     const q = excerpt(t.q, Math.min(1000, Math.floor(remaining / 2)))
     const a = excerpt(t.a, Math.min(max, remaining - q.length), needle)
-    context.items.push({ kind, id: t.id, n: t.n, q, a })
-    remaining -= q.length + a.length
+    const selection = !t.n && selections.get(t.id)
+    const quote = selection ? excerpt(selection, 320) : undefined
+    context.items.push({ kind, id: t.id, n: t.n, q, a, excerpt: quote })
+    remaining -= q.length + a.length + (quote?.length || 0)
     used.add(key)
   }
+  for (const t of named) add('named',t,2500)
+  for (const t of comparisons) add('compare',t,1700)
   const parent = path.at(-2)
   if (parent) {
     const selected = parent.turns.filter(t => parent.selected.includes(t.n))
@@ -51,6 +59,9 @@ export function assemble(ws: Workspace, id: string, question: string) {
   }
   add('current', tip?.turns[0], 5200, question)
   add('root', path[0]?.turns[0], 1700)
+  for (const hit of hits.filter(({t})=>!used.has(t.id+':'+t.n)).slice(0,3)) {
+    add('hit', hit.t, 2200, hit.needle)
+  }
   for (const t of parent?.turns.slice(-2).reverse() ?? []) add('parent', t, 1500)
   for (const step of path.slice(0, -1).reverse()) {
     add('path', step.turns[0], 330)

@@ -41,10 +41,12 @@ function records(req) {
     .flatMap(t => {
       const key = t.id + '/' + t.n;
       if (seen.has(key) && t.kind !== 'notice') return [];
-      seen.add(key);
+      if (t.kind !== 'notice') seen.add(key);
       const title = labels[t.kind] + ' 卡片#' + t.id + (t.n ? ' 第' + t.n + '轮' : ' 首答');
       const q = string(t.q, 2000), a = string(t.a, 5400);
-      return [{ kind:t.kind, text:'【' + title + '】' + (q ? '\n用户：' + q : '') + (a ? '\n' + (t.kind === 'notice' ? '' : '回答：') + a : '') }];
+      const excerpt = string(t.excerpt, 340);
+      return [{ kind:t.kind, text:'【' + title + '】' + (excerpt ? '\n划线：' + excerpt : '') +
+        (q ? '\n用户：' + q : '') + (a ? '\n' + (t.kind === 'notice' ? '' : '回答：') + a : '') }];
     });
 }
 
