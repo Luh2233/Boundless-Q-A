@@ -49,6 +49,23 @@ async function writeAtomically(file, content, options) {
 const docFile = id => safePath(DOCS, id, '.json');
 const stateFile = id => safePath(DOCS, id, '.state.json');
 const pdfFile = id => safePath(UPLOADS, id, '.pdf');
+const indexFile = (id, vectors) => safePath(DOCS, id, vectors ? '.vectors' : '.index');
+
+export async function readIndex(id, vectors = false) {
+  const data = await fsp.readFile(indexFile(id, vectors), 'utf8').catch(() => '');
+  if (!data || createHash('sha256').update(data.slice(64)).digest('hex') !== data.slice(0,64)) return null;
+  return JSON.parse(data.slice(64));
+}
+
+export function saveIndex(doc, index, vectors = false) {
+  return queueWrite(stateWrites, doc.id, async () => {
+    const current = await getDoc(doc.id);
+    if (!current || current.updatedAt !== doc.updatedAt || current.version !== doc.version) return false;
+    const body = JSON.stringify(index);
+    await writeAtomically(indexFile(doc.id, vectors), createHash('sha256').update(body).digest('hex') + body, 'utf8');
+    return true;
+  });
+}
 
 /* ---------------- 配置 ---------------- */
 
@@ -153,7 +170,9 @@ export async function saveDocMeta(doc, { requireUpload = false } = {}) {
   return queueWrite(stateWrites, doc.id, async () => {
     await ensure();
     if (requireUpload && !await uploadStat(doc.id)) return false;
-    await writeAtomically(file, JSON.stringify({ ...doc, updatedAt: Date.now() }), 'utf8');
+    const version = createHash('sha256').update(JSON.stringify(doc.pages)).digest('hex');
+    await writeAtomically(file, JSON.stringify({ ...doc, version, updatedAt: Date.now() }), 'utf8');
+    for (const v of [false,true]) await fsp.rm(indexFile(doc.id,v), {force:true}).catch(() => {});
     return true;
   });
 }
@@ -306,7 +325,7 @@ async function queueWrite(queue, id, action) {
 }
 
 export async function deleteDoc(id) {
-  const targets = [docFile(id), stateFile(id), pdfFile(id)];
+  const targets = [docFile(id), stateFile(id), pdfFile(id), indexFile(id,false), indexFile(id,true)];
   await queueWrite(stateWrites, id, async () => {
     for (const file of targets) {
       await fsp.rm(file, { force: true });
