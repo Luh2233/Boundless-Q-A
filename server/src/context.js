@@ -276,7 +276,7 @@ export function branchMessages(system, doc, req, { input = Infinity, conservativ
   if(report) Object.assign(report,{total,limit:Number.isFinite(input)?input:null,groups:{
     ...groups,overhead:total-Object.values(groups).reduce((a,b)=>a+b,0)
   },sources,mode:retrieval?.mode,notice:retrieval?.notice,conservative,
-    omitted:(retrieval?.entries.length||0)-sources.length,requests:1});
+    selectionChars:selection.length,omitted:(retrieval?.entries.length||0)-sources.length,requests:1});
   if (stats) {
     console.info('[context]', {
       method: conservative ? 'utf8' : 'o200k',

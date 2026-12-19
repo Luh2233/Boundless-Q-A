@@ -23,6 +23,7 @@ export function ContextDetails({card,close}:{card:Card;close:()=>void}){
     </select>
     {!report?.total ? <p>暂无统计</p>:<>
       <p>{modes[report.mode||''] || '分支问答'} · {report.requests} 次请求 · {report.sources.length} 处证据</p>
+      {!!report.selectionChars && <p>本次选段完整保留 · {report.selectionChars.toLocaleString()} 字符</p>}
       <strong>估计输入 {report.total.toLocaleString()} {report.conservative?'字节（保守估算）':'Token'}</strong>
       <p>单次可用容量 {report.limit?.toLocaleString()||'未报告'}</p>
       {report.groups && <dl>{Object.entries(report.groups).map(([key,n])=>

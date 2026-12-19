@@ -36,7 +36,7 @@ export function verifySelection(doc,body) {
 export function sourceFor(doc,{page,start,end,offset,length}) {
   const text=doc.pages[page-1].text;
   return {docId:doc.id,version:versionOf(doc),page,offset,length,
-    snippet:compact(text.slice(start,end)).slice(0,120),
+    snippet:text.slice(start,end).trim().replace(/\s+/g,' ').slice(0,140),
     before:compact(text.slice(Math.max(0,start-50),start)).slice(-24),
     after:compact(text.slice(end,end+50)).slice(0,24)};
 }

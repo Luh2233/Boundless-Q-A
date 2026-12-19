@@ -8,7 +8,7 @@
 .md button.paper-cite:disabled { opacity:.65; cursor:default }
 .pdf-zoom button.source-return { width:auto; padding:0 8px; font-size:13px; color:var(--accent) }
 ::highlight(paper-source) { background-color:rgba(230,171,71,.39); }
-.reading-confirm { color:var(--ink); background:var(--paper); max-height:80vh; overflow:auto;
+dialog.reading-confirm { margin:auto; color:var(--ink); background:var(--paper); max-height:80vh; overflow:auto;
   border:1px solid var(--card-border); border-radius:18px; width:min(416px,90vw); padding:22px; box-shadow:var(--lift); }
 .reading-confirm::backdrop { background:#1d302932 }
 .reading-confirm h3 { margin:0; font:600 20px var(--serif) }

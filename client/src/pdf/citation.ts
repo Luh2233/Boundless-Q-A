@@ -13,9 +13,10 @@ export function citationRange(layer: HTMLElement, source: Source) {
       text += value[i]
     }
   }
-  if (!source.snippet || !source.length) return
+  const snippet=compact(source.snippet)
+  if (!snippet || !source.length) return
   const matches: number[] = []
-  for(let i=text.indexOf(source.snippet); i>=0; i=text.indexOf(source.snippet,i+1)) {
+  for(let i=text.indexOf(snippet); i>=0; i=text.indexOf(snippet,i+1)) {
     const end=i+source.length
     if(end<=text.length && text.slice(0,i).endsWith(source.before) && text.slice(end).startsWith(source.after)) matches.push(i)
   }
@@ -38,7 +39,7 @@ export async function locateCitation(source: Source) {
   const doc=state().doc
   if(doc?.id!==source.docId || doc.version!==source.version)return warn('原文已删除或发生变化，仍可查看保存的摘录。')
   const text=compact(doc.pages[source.page-1]?.text || '')
-  if(!source.snippet || !text.startsWith(source.snippet,source.offset)) return warn('原文位置发生变化，无法跳转。')
+  if(!source.snippet || !text.startsWith(compact(source.snippet),source.offset)) return warn('原文位置发生变化，无法跳转。')
   window.dispatchEvent(new Event('wujie-close-library'))
   await new Promise(requestAnimationFrame)
   const reader=document.querySelector<HTMLElement>('.pdf-pages')

@@ -6,6 +6,7 @@ import { resolveChatGPTModel } from './chatgpt.js';
 import { indexFor, versionOf } from './retrieval/index.js';
 import { verifySelection } from './retrieval/source.js';
 import { retrieve } from './retrieval/search.js';
+import { vectorsFor, cancelVectors, semanticRank } from './retrieval/semantic.js';
 import fs from 'node:fs';
 import { chatStream, chatOnce } from './llm.js';
 import { readKnowledgeOutput } from './knowledge.js';
@@ -325,6 +326,7 @@ app.get('/api/documents/:id', requireValidId, route(async (req, res) => {
 }));
 
 app.delete('/api/documents/:id', requireValidId, route(async (req, res) => {
+  cancelVectors(req.params.id);
   await store.deleteDoc(req.params.id);
   res.json({ ok: true });
 }));
@@ -457,7 +459,7 @@ app.post('/api/knowledge/summarize', route(async (req, res) => {
 }));
 
 function warmIndex(doc) {
-  if(process.env.WUJIE_RETRIEVAL!=='off') void indexFor(doc).catch(()=>{});
+  if(process.env.WUJIE_RETRIEVAL!=='off') void indexFor(doc).then(index=>vectorsFor(doc,index)).catch(()=>{});
 }
 
 const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(async (req, res) => {
@@ -475,7 +477,13 @@ const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(asyn
     const budget=budgetFor(cfg,model);
     if(doc && body.context?.version===1 && process.env.WUJIE_RETRIEVAL!=='off' && process.env.WUJIE_LEGACY_CONTEXT!=='1'){
       const index=await indexFor(doc);
-      budget.retrieval=retrieve(doc,index,body);
+      const job=vectorsFor(doc,index);
+      const semantic=job?.vectors?await semanticRank(job.vectors,String(body.question||body.selectionText||'')).catch(()=>null):null;
+      budget.retrieval=retrieve(doc,index,body,semantic);
+      if(job&&!semantic)budget.retrieval.notice+='本轮使用关键词检索，语义索引尚未就绪。';
+      signal.throwIfAborted();
+      const current=await store.getDoc(doc.id);
+      if(!current||versionOf(current)!==versionOf(doc))throw new Error('文档已删除或更新，请重新打开。');
     }
     const report={};
     try{

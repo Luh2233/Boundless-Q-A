@@ -48,6 +48,7 @@ export interface Source {
   after: string
 }
 export interface ContextReport {
+  selectionChars?: number
   sources: Source[]
   total: number
   requests: number
