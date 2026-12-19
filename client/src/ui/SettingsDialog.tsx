@@ -221,7 +221,8 @@ function ModelSettingsDialog() {
           <button className="ghost-btn" onClick={() => setSettingsOpen(false)}>取消</button>
           <button className="primary-btn" disabled={!canSubmit} onClick={() => void run('save', async () => {
             await api.saveConfig(patch)
-            setCompressionMode(compression === mode ? mode : null)
+            const next = compression === mode ? mode : null
+            if (next !== compressionMode()) setCompressionMode(next)
             setToast('设置已保存')
             setSettingsOpen(false)
           })}>保存</button>

@@ -122,7 +122,7 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
     >
       <div className="card-head" onPointerDown={onHeadDown}>
         <span className={`card-dot d${depth}`} />
-        <span className="card-title" tabIndex={-1} title={title}>{title}</span>
+        <span className="card-title" tabIndex={-1} title={`卡片 #${card.id} · ${title}`}>{title}</span>
         <div className="card-actions">
           <button className="icon-btn more" title="更多" aria-label="更多选项" aria-expanded={menuOpen}
             onClick={() => setCardMenuFor(menuOpen ? null : card.id)}>

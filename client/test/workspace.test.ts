@@ -219,3 +219,21 @@ test('复习问句根据父问题补全主语，尊重用户改写且不强行�
     assert.equal(knowledgeQuestion({ ...node, reviewQuestion: '手写' }), '手写')
   }
 })
+
+test('存储空间不足时先丢弃可重建的记忆索引，仍无法保存时提示用户',t=>{
+  const original=card('1')
+  original.followups=[{q:'原问',a:'原答',digest:{from:1,picks:[1]}}]
+  const warnings:string[]=[]
+  useStore.setState({cards:{1:original},setToast:m=>warnings.push(m)})
+  t.mock.method(localStorage,'setItem',(k:string,v:string)=>{
+    if(v.includes('digest') || k.endsWith(':other')) throw new Error('quota')
+    saved.set(k,v)
+  })
+  store().switchConversation('other')
+  const record=JSON.parse(saved.get('wujie-wenda:question-canvas')!)
+  assert.deepEqual(record.cards[0].followups,[{q:'原问',a:'原答'}])
+  assert.equal(warnings.length,0)
+  useStore.setState({cards:{1:original}})
+  store().switchConversation('next')
+  assert.ok(warnings.some(w=>w.includes('尚未保存')))
+})

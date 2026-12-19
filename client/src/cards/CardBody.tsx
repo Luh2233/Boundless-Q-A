@@ -62,7 +62,7 @@ export function CardBody({ card }: { card: Card }) {
         <div className="followups">
           {card.followups.map((f, i) => (
             <div className="followup" key={i} data-turn={i + 1} data-pending={f.pending || f.failed ? true : undefined}>
-              <div className="fu-q">问 · {f.q}</div>
+              <div className="fu-q" title={`卡片 #${card.id} · 第 ${i + 1} 轮`}>问 · {f.q}</div>
               <div className="fu-a">
                 <Markdown source={f.a} />
                 {f.pending && !f.a && <div className="card-loading small"><span className="dot" /><span className="dot" /><span className="dot" /></div>}

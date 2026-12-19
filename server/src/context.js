@@ -6,20 +6,46 @@ const instructions = `
 区分论文原文和先前模型给出的解释。只引用所提供的页码和片段，不声称已读完整论文。若缺少被指代的原话或相关证据，指出缺口或询问，勿虚构。与问题无关的材料不必提及。`;
 
 const labels = {
-  source:'划线所在问答', current:'当前卡片', root:'分支起点', parent:'父卡片', recent:'近期追问',
-  path:'上层讨论', named:'用户指定的历史', hit:'找回的原问答', compare:'其他分支或分叉后的讨论',
-  constraint:'用户条件或更正', note:'分段记忆', notice:'检索提示',
+  source: '划线所在问答',
+  current: '当前卡片',
+  root: '分支起点',
+  parent: '父卡片',
+  recent: '近期追问',
+  path: '上层讨论',
+  named: '用户指定的历史',
+  hit: '找回的原问答',
+  compare: '其他分支或分叉后的讨论',
+  constraint: '用户条件或更正',
+  note: '分段记忆',
+  notice: '检索提示',
 };
-const priority = ['notice','named','constraint','source','current','compare','root','hit','recent','parent','path','note'];
-const string = (s, n) => typeof s === 'string' ? s.slice(0, n) : '';
-const list = (v, n) => Array.isArray(v) ? v.slice(0, n) : [];
-const valid = n => Number.isSafeInteger(n) && n >= 0;
+const priority = [
+  'notice',
+  'named',
+  'constraint',
+  'source',
+  'current',
+  'compare',
+  'root',
+  'hit',
+  'recent',
+  'parent',
+  'path',
+  'note',
+];
+const pinned = new Set(['notice', 'named', 'constraint']);
+const string = (s, n) => (typeof s === 'string' ? s.slice(0, n) : '');
+const list = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
+const valid = (n) => Number.isSafeInteger(n) && n >= 0;
 
 export function budgetFor(cfg) {
   const input = Number(process.env.WUJIE_INPUT_TOKENS) || 12000;
   const window = Number(process.env.WUJIE_CONTEXT_WINDOW) || 32768;
   const reserve = Math.max(4096, Number(process.env.WUJIE_OUTPUT_RESERVE) || 5120);
-  return { input: Math.min(input, window - reserve, 64000), conservative: cfg.mode !== 'chatgpt' && !/^gpt-/i.test(cfg.model) };
+  return {
+    input: Math.min(input, window - reserve, 64000),
+    conservative: cfg.mode !== 'chatgpt' && !/^gpt-/i.test(cfg.model),
+  };
 }
 
 // o200k is an estimate for GPT. Unrecognized tokenizers get a conservative UTF-8 byte budget.
@@ -27,26 +53,54 @@ function cost(text, conservative) {
   if (conservative) return Buffer.byteLength(text);
   return countTokens(text, { disallowedSpecial: new Set() });
 }
-export const measure = (messages, conservative = false) => 16 + messages.reduce((n, m) => n + 8 + cost(m.content, conservative), 0);
+export const measure = (messages, conservative = false) =>
+  16 + messages.reduce((n, m) => n + 8 + cost(m.content, conservative), 0);
 
 function records(req) {
   const ctx = req.context;
   const candidates = list(ctx.items, 48);
-  list(req.followups, 4).forEach((turn, i) => candidates.push({
-    kind: 'recent', id: req.cardId, n: ctx.recent?.[i], q: turn?.q, a: turn?.a,
-  }));
+  list(req.followups, 4).forEach((turn, i) =>
+    candidates.push({
+      kind: 'recent',
+      id: req.cardId,
+      n: ctx.recent?.[i],
+      q: turn?.q,
+      a: turn?.a,
+    }),
+  );
   const seen = new Set();
-  return candidates.filter(t => t && Object.hasOwn(labels, t.kind) && /^[1-9]\d{0,15}$/.test(t.id) && valid(t.n))
-    .sort((a,b) => priority.indexOf(a.kind) - priority.indexOf(b.kind) || (a.kind === 'recent' ? b.n - a.n : 0))
-    .flatMap(t => {
+  return candidates
+    .filter(
+      (t) =>
+        t &&
+        typeof t.kind === 'string' &&
+        Object.hasOwn(labels, t.kind) &&
+        typeof t.id === 'string' &&
+        /^[1-9]\d{0,15}$/.test(t.id) &&
+        valid(t.n),
+    )
+    .sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind) || (a.kind === 'recent' ? b.n - a.n : 0))
+    .flatMap((t) => {
       const key = t.id + '/' + t.n;
       if (seen.has(key) && t.kind !== 'notice') return [];
       if (t.kind !== 'notice') seen.add(key);
       const title = labels[t.kind] + ' 卡片#' + t.id + (t.n ? ' 第' + t.n + '轮' : ' 首答');
-      const q = string(t.q, 2000), a = string(t.a, 5400);
+      const q = string(t.q, 2000),
+        a = string(t.a, 5400);
       const excerpt = string(t.excerpt, 340);
-      return [{ kind:t.kind, text:'【' + title + '】' + (excerpt ? '\n划线：' + excerpt : '') +
-        (q ? '\n用户：' + q : '') + (a ? '\n' + (t.kind === 'notice' ? '' : '回答：') + a : '') }];
+      return [
+        {
+          kind: t.kind,
+          key,
+          text:
+            '【' +
+            title +
+            '】' +
+            (excerpt ? '\n划线：' + excerpt : '') +
+            (q ? '\n用户：' + q : '') +
+            (a ? '\n' + (t.kind === 'notice' ? '' : '回答：') + a : ''),
+        },
+      ];
     });
 }
 
@@ -56,54 +110,90 @@ function evidence(doc, ctx) {
   const pages = list(ctx.pages, 32);
   const quote = string(ctx.quote, 4100).replace(/\s/g, '');
   let cursor = 0;
-  return pages.map(p => {
+  return pages.map((p) => {
     const page = p?.page;
     if (!valid(page) || !page || page > doc.pages.length) return '【无效的来源页码】';
-    const text = String(doc.pages[page-1]?.text || '');
+    const text = String(doc.pages[page - 1]?.text || '');
     const flat = text.replace(/\s/g, '');
     const len = valid(p.length) ? p.length : pages.length === 1 ? quote.length : 0;
     const needle = quote.slice(cursor, cursor + len);
     cursor += len;
     const title = '【第' + page + '页】';
-    if (!needle || needle.length !== len || needle.includes('[节选]')) return title + '仅有划线，无法唯一定位上下文';
+    if (!needle || needle.length !== len || needle.includes('[节选]'))
+      return title + '仅有划线，无法唯一定位上下文';
     let index = p.offset;
-    if (!valid(index) || !flat.startsWith(needle,index)) {
+    if (!valid(index) || !flat.startsWith(needle, index)) {
       index = flat.indexOf(needle);
       if (index < 0 || index !== flat.lastIndexOf(needle)) return title + '无法唯一定位上下文';
     }
-    let start = 0, end = text.length, n = 0;
+    let start = 0,
+      end = text.length,
+      n = 0;
     for (let i = 0; i < text.length; i++) {
       if (/\s/.test(text[i])) continue;
       if (n === index) start = i;
-      if (++n === index + len) { end = i + 1; break; }
+      if (++n === index + len) {
+        end = i + 1;
+        break;
+      }
     }
     const radius = pages.length === 1 ? 480 : 240;
-    return title + '（原文节选）' + text.slice(Math.max(0,start-radius),start) + '〔原划线〕' + text.slice(end,end+radius);
+    return (
+      title +
+      '（原文节选）' +
+      text.slice(Math.max(0, start - radius), start) +
+      '〔原划线〕' +
+      text.slice(end, end + radius)
+    );
+  });
+}
+
+function requestedPages(doc, question) {
+  const pages = new Set();
+  for (const match of question.matchAll(/第\s*(\d{1,6})\s*页|\bpage\s+(\d{1,6})\b/gi)) {
+    pages.add(Number(match[1] || match[2]));
+    if (pages.size === 3) break;
+  }
+  return [...pages].map((page) => {
+    if (page < 1 || page > doc.pages.length) return '第' + page + '页超出文档页数，请确认页码。';
+    const text = doc.pages[page - 1]?.text || '';
+    if (!text.trim()) return '第' + page + '页没有可读取的文本。';
+    return (
+      '【指定的第' +
+      page +
+      '页】' +
+      (text.length <= 3200 ? text : text.slice(0, 1900) + '…[节选]…' + text.slice(-1250))
+    );
   });
 }
 
 export function branchMessages(system, doc, req, { input = 12000, conservative = false } = {}) {
+  const start = performance.now();
   const ctx = req.context;
   const question = string(req.question, 2001).trim();
   if (req.question?.length > 2000) throw new Error('请缩短问题至 2000 字以内。');
   const selection = string(req.selectionText, 4100);
   if (!question && !selection.trim()) throw new Error('缺少选段内容或问题');
-  const lead = [doc && '【论文】' + string(doc.title, 160),
+  const lead = [
+    doc && '【论文】' + string(doc.title, 160),
     selection && '【本次选段】' + string(req.sourceDesc, 120) + '\n' + selection,
-    doc && ctx.quote && ctx.quote !== selection && '【最初的 PDF 划线】' + string(ctx.quote,4100),
+    doc && ctx.quote && ctx.quote !== selection && '【最初的 PDF 划线】' + string(ctx.quote, 4100),
   ].filter(Boolean);
   const end = '【用户的新问题】' + question;
   const messages = [
-    { role:'system', content:system + instructions },
-    { role:'user', content:'' },
+    { role: 'system', content: system + instructions },
+    { role: 'user', content: '' },
   ];
-  const parts = [];
+  const parts = [],
+    selected = [];
   const assemble = () => {
     messages[1].content = [...lead, ...parts, end].join('\n\n');
     return measure(messages, conservative);
   };
   let left = input - assemble();
-  const tooLong = () => { throw new Error('关键上下文超出模型输入预算，请缩短问题或划选范围。'); };
+  const tooLong = () => {
+    throw new Error('关键上下文超出模型输入预算，请缩短问题或划选范围。');
+  };
   if (left < 0) tooLong();
   function add(text, limit, required = false) {
     const room = Math.min(left - 4, limit);
@@ -114,9 +204,16 @@ export function branchMessages(system, doc, req, { input = 12000, conservative =
       if (limit === Infinity) return false;
       const original = text;
       while (size > room) {
-        const n = Math.floor(text.length * Math.min(.85, room / size));
+        const n = Math.floor(text.length * Math.min(0.85, room / size));
         if (n < 40) return false;
-        text = original.slice(0, Math.floor(n*.62)) + '…[节选]…' + original.slice(-Math.floor(n*.32));
+        const marker = original.indexOf('〔原划线〕');
+        if (marker >= 0 && original.startsWith('【第')) {
+          const heading = original.slice(0, original.indexOf('】') + 1);
+          const start = Math.max(heading.length, marker - Math.floor(n / 2));
+          text = heading + '…' + original.slice(start, start + n - 18) + '…';
+        } else {
+          text = original.slice(0, Math.floor(n * 0.62)) + '…[节选]…' + original.slice(-Math.floor(n * 0.32));
+        }
         size = cost(text, conservative);
       }
     }
@@ -125,16 +222,42 @@ export function branchMessages(system, doc, req, { input = 12000, conservative =
     return true;
   }
   const rows = records(req);
-  for (const row of rows.filter(r => ['constraint','named','notice'].includes(r.kind))) add(row.text, Infinity, true);
+  for (const row of rows.filter((r) => pinned.has(r.kind))) {
+    add(row.text, Infinity, true);
+    selected.push(row.key);
+  }
   const refs = Array.isArray(doc?.pages) ? evidence(doc, ctx) : [];
-  for (const ref of refs) add(ref, Math.min(1800, Math.floor(left / 2)));
+  const requested = Array.isArray(doc?.pages) ? requestedPages(doc, question) : [];
+  // Reserve room for the last exchange even when every previous answer is long.
+  const core = ['recent', 'source', 'current', 'root']
+    .map((kind) => rows.find((row) => row.kind === kind))
+    .filter(Boolean);
+  const refRoom = Math.min(1800, Math.floor((left * 0.4) / Math.max(1, refs.length + requested.length)));
+  for (const ref of [...refs, ...requested]) {
+    if (!add(ref, refRoom)) tooLong();
+  }
+  for (const [i, row] of core.entries()) {
+    if (!add(row.text, Math.min(2300, Math.floor(left / (core.length - i + 1))))) tooLong();
+    selected.push(row.key);
+  }
   for (const row of rows) {
-    if (['constraint','named','notice'].includes(row.kind)) continue;
-    add(row.text, row.kind === 'source' || row.kind === 'current' ? 2300 : 1550);
+    if (pinned.has(row.kind) || core.includes(row)) continue;
+    if (add(row.text, 1550)) selected.push(row.key);
   }
-  if (doc?.pages?.length <= 200 && doc.pages.reduce((s,p) => s + (p?.text?.length || 0),0) <= 26000) {
-    add('【论文全文】\n' + doc.pages.map((p,i) => '【第'+(i+1)+'页】'+p.text).join('\n'), Infinity);
+  if (doc?.pages?.length <= 200 && doc.pages.reduce((s, p) => s + (p?.text?.length || 0), 0) <= 26000) {
+    add('【论文全文】\n' + doc.pages.map((p, i) => '【第' + (i + 1) + '页】' + p.text).join('\n'), Infinity);
   }
-  if (assemble() > input) tooLong();
+  const total = assemble();
+  if (total > input) tooLong();
+  if (process.env.WUJIE_CONTEXT_STATS === '1') {
+    console.info('[context]', {
+      method: conservative ? 'utf8' : 'o200k',
+      total,
+      input,
+      bytes: Buffer.byteLength(JSON.stringify(req)),
+      ms: Math.round(performance.now() - start),
+      selected,
+    });
+  }
   return messages;
 }

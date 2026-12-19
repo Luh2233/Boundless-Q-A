@@ -286,7 +286,14 @@ function persistNow(keepalive = false) {
     })
   } else {
     try {
-      localStorage.setItem(conversationKey(s.conversationId), JSON.stringify(state))
+      const key = conversationKey(s.conversationId)
+      try {
+        localStorage.setItem(key, JSON.stringify(state))
+      } catch (error) {
+        // Prefer losing optional model picks over losing a user's original answers.
+        if (!state.cards.some(c => c.followups.some(f => f.digest))) throw error
+        localStorage.setItem(key, JSON.stringify(state, (key, value) => key === 'digest' ? undefined : value))
+      }
     } catch {
       if (!keepalive) s.setToast('浏览器存储不可用，当前对话尚未保存。', 'error')
     }
@@ -682,7 +689,9 @@ export const useStore = create<Store>((set, get) => ({
     const conversations = st.conversations.some(item => item.id === st.conversationId)
       ? st.conversations : [{ id: st.conversationId, title: question }, ...st.conversations]
     if (conversations !== st.conversations) {
-      try { localStorage.setItem(conversationsKey, JSON.stringify(conversations)) } catch { /* 存储不可用 */ }
+      try { localStorage.setItem(conversationsKey, JSON.stringify(conversations)) } catch {
+        st.setToast('浏览器未能保存对话列表，请检查存储空间。', 'error')
+      }
     }
     set({ cards: { ...st.cards, [card.id]: card }, cardSeq: +card.id, conversations })
     touch()

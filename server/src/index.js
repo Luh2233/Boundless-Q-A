@@ -1,5 +1,5 @@
 import express from 'express';
-import { budgetFor } from './context.js';
+import { budgetFor, measure } from './context.js';
 import fs from 'node:fs';
 import { chatStream, chatOnce } from './llm.js';
 import { readKnowledgeOutput } from './knowledge.js';
@@ -333,6 +333,8 @@ app.post('/api/context/summary', route(async (req, res) => {
   ];
   const { signal, release } = makeAbort(res, 25000);
   try {
+    const { input, conservative } = budgetFor(cfg);
+    if (measure(messages, conservative) > input) return res.json({ picks: [] });
     let output = '';
     for await (const chunk of modelStream({ ...cfg, messages, signal, maxTokens: 128 })) {
       output += chunk;
