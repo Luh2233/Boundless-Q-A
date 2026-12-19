@@ -4,6 +4,7 @@ import * as api from './api.ts'
 import { clamp, screenToWorld, zoomAround } from './geom.ts'
 import { unwrapMark, wrapRangeWithMark } from './marks/wrapRange.ts'
 import { buildPdfMarkFromRange } from './marks/pdfSelection.ts'
+import { extractPage } from './pdf/extract.ts'
 import type { AnchorRect } from './marks/pdfSelection.ts'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import { assemble, excerpt } from './context/assemble.ts'
@@ -530,8 +531,7 @@ export const useStore = create<Store>((set, get) => ({
           pages.push(...await Promise.all(Array.from({ length: count }, async (_, offset) => {
             const page = await pdf.getPage(index + offset + 1)
             const content = await page.getTextContent()
-            const text = content.items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('')
-            return { index: index + offset, text }
+            return { index: index + offset, ...extractPage(content.items) }
           })))
         }
         if (version !== documentVersion) return

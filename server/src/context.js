@@ -92,7 +92,7 @@ function records(req) {
       if (t.kind !== 'notice') seen.add(key);
       const title = labels[t.kind] + ' 卡片#' + t.id + (t.n ? ' 第' + t.n + '轮' : ' 首答');
       const q = string(t.q, 2000),
-        a = string(t.a, 5400);
+        a = req.docId ? string(t.a, 5400).replace(/\[E\d+\]/g, '') : string(t.a, 5400);
       const excerpt = string(t.excerpt, 340);
       return [
         {
@@ -173,17 +173,25 @@ function requestedPages(doc, question) {
   });
 }
 
-export function branchMessages(system, doc, req, { input = Infinity, conservative = false, report, retrieval } = {}) {
+export function branchMessages(
+  system,
+  doc,
+  req,
+  { input = Infinity, conservative = false, report, retrieval } = {},
+) {
   const start = performance.now();
   const ctx = req.context;
   const question = typeof req.question === 'string' ? req.question.trim() : '';
   const selection = typeof req.selectionText === 'string' ? req.selectionText : '';
   const quote = typeof ctx.quote === 'string' ? ctx.quote : req.page ? selection : '';
   if (!question && !selection.trim()) throw new Error('缺少选段内容或问题');
+  const pages = retrieval?.markedPages;
+  const origin = pages?.length ? '（经核对的论文原文，第' + pages.join('、') + '页）' : '';
   const lead = [
     doc && '【论文】' + string(doc.title, 160),
-    selection && '【本次选段】' + string(req.sourceDesc, 120) + '\n' + selection,
-    doc && quote && quote !== selection && '【最初的 PDF 划线】' + quote,
+    selection &&
+      '【本次选段】' + string(req.sourceDesc, 120) + (selection === quote ? origin : '') + '\n' + selection,
+    doc && quote && quote !== selection && '【最初的 PDF 划线】' + origin + quote,
   ].filter(Boolean);
   const end = '【用户的新问题】' + question;
   const messages = [
@@ -193,21 +201,42 @@ export function branchMessages(system, doc, req, { input = Infinity, conservativ
   const parts = [],
     selected = [];
   const stats = process.env.WUJIE_CONTEXT_STATS === '1';
-  const groups = { system:cost(messages[0].content,conservative), question:cost(end,conservative),
-    selection:cost(lead.join('\n\n'),conservative), history:0, memory:0, evidence:0 };
+  const groups = {
+    system: cost(messages[0].content, conservative),
+    question: cost(end, conservative),
+    selection: cost(lead.join('\n\n'), conservative),
+    history: 0,
+    memory: 0,
+    evidence: 0,
+  };
   const assemble = () => {
     messages[1].content = [...lead, ...parts, end].join('\n\n');
     return Number.isFinite(input) || stats || report ? measure(messages, conservative) : 0;
   };
   let left = Number.isFinite(input) ? input - assemble() : input;
   const tooLong = () => {
-    throw Object.assign(new Error('关键上下文超出当前模型或自定义输入上限，请缩小划选范围或切换到更大窗口的模型。'), { code:'CAPACITY' });
+    throw Object.assign(
+      new Error('关键上下文超出当前模型或自定义输入上限，请缩小划选范围或切换到更大窗口的模型。'),
+      { code: 'CAPACITY' },
+    );
   };
   if (left < 0) tooLong();
-  function add(text, limit, required = false, group='history') {
+  function add(text, limit, required = false, group = 'history') {
     const room = Math.min(left - 4, limit);
-    if (room < 48) return required ? tooLong() : false;
     let size = cost(text, conservative);
+    // Near a boundary, count the actual separators and merged tokens instead
+    // of rejecting material based on the conservative per-section allowance.
+    if (Number.isFinite(input) && (room < 48 || size > room) && size <= limit && size <= left + 64) {
+      parts.push(text);
+      const actual = assemble();
+      if (actual <= input) {
+        left = input - actual;
+        groups[group] += size;
+        return true;
+      }
+      parts.pop();
+    }
+    if (room < 48) return required ? tooLong() : false;
     if (size > room) {
       if (required) tooLong();
       if (limit === Infinity) return false;
@@ -227,13 +256,13 @@ export function branchMessages(system, doc, req, { input = Infinity, conservativ
       }
     }
     parts.push(text);
-    groups[group]+=size;
+    groups[group] += size;
     left -= size + 4;
     return true;
   }
   const rows = records(req);
   for (const row of rows.filter((r) => pinned.has(r.kind))) {
-    add(row.text, Infinity, true, row.kind==='constraint'?'memory':'history');
+    add(row.text, Infinity, true, row.kind === 'constraint' ? 'memory' : 'history');
     selected.push(row.key);
   }
   const refs = !retrieval && Array.isArray(doc?.pages) ? evidence(doc, ctx, quote) : [];
@@ -243,40 +272,62 @@ export function branchMessages(system, doc, req, { input = Infinity, conservativ
     .map((kind) => rows.find((row) => row.kind === kind))
     .filter(Boolean);
   const refRoom = Math.min(1800, Math.floor((left * 0.4) / Math.max(1, refs.length + requested.length)));
-  for (const ref of requested) if (!add(ref, refRoom,false,'evidence')) tooLong();
+  for (const ref of requested) if (!add(ref, refRoom, false, 'evidence')) tooLong();
   // Neighbouring text is optional when the entire marked passage already fits.
-  for (const ref of refs) if (!add(ref, refRoom,false,'evidence') && !quote) tooLong();
+  for (const ref of refs) if (!add(ref, refRoom, false, 'evidence') && !quote) tooLong();
   for (const [i, row] of core.entries()) {
     if (!add(row.text, Math.min(2300, Math.floor(left / (core.length - i + (retrieval ? 3 : 1)))))) tooLong();
     selected.push(row.key);
   }
-  const sources=[];
+  const sources = [];
   if (retrieval) {
-    if (retrieval.notice) add('【检索提示】'+retrieval.notice, Infinity, true, 'evidence');
-    for(const {source,text} of retrieval.entries){
-      const id='E'+(sources.length+1);
-      if (add('【'+id+' · 第'+source.page+'页】'+text, Infinity, false,'evidence')) sources.push({...source,id});
+    if (retrieval.notice) add('【检索提示】' + retrieval.notice, Infinity, true, 'evidence');
+    for (const { source, text } of retrieval.entries) {
+      const id = 'E' + (sources.length + 1);
+      const link =
+        text.includes('〔原划线〕') && pages?.includes(source.page)
+          ? '（本证据包含上方已核对的 PDF 划线原句，〔原划线〕标出该句在本页的位置。）'
+          : '';
+      if (add('【' + id + ' · 第' + source.page + '页】' + link + text, Infinity, false, 'evidence'))
+        sources.push({ ...source, id });
     }
   }
   for (const row of rows) {
     if (pinned.has(row.kind) || core.includes(row)) continue;
-    if (add(row.text, 1550, false, row.kind==='note'?'memory':'history')) selected.push(row.key);
+    if (add(row.text, 1550, false, row.kind === 'note' ? 'memory' : 'history')) selected.push(row.key);
   }
-  if (!retrieval && doc?.pages?.length <= 200 && doc.pages.reduce((s, p) => s + (p?.text?.length || 0), 0) <= 26000) {
+  if (
+    !retrieval &&
+    doc?.pages?.length <= 200 &&
+    doc.pages.reduce((s, p) => s + (p?.text?.length || 0), 0) <= 26000
+  ) {
     const markedPage = ctx.pages?.length === 1 ? ctx.pages[0]?.page : undefined;
     const full = doc.pages.map((p, i) => {
       const text = p.text || '';
-      const unique = markedPage === i + 1 && quote && text.includes(quote) && text.indexOf(quote) === text.lastIndexOf(quote);
+      const unique =
+        markedPage === i + 1 && quote && text.includes(quote) && text.indexOf(quote) === text.lastIndexOf(quote);
       return '【第' + (i + 1) + '页】' + (unique ? text.replace(quote, '〔原划线〕') : text);
     });
-    add('【论文全文】\n' + full.join('\n'), Infinity, false,'evidence');
+    add('【论文全文】\n' + full.join('\n'), Infinity, false, 'evidence');
   }
   const total = assemble();
   if (total > input) tooLong();
-  if(report) Object.assign(report,{total,limit:Number.isFinite(input)?input:null,groups:{
-    ...groups,overhead:total-Object.values(groups).reduce((a,b)=>a+b,0)
-  },sources,mode:retrieval?.mode,notice:retrieval?.notice,conservative,
-    selectionChars:selection.length,omitted:(retrieval?.entries.length||0)-sources.length,requests:1});
+  if (report)
+    Object.assign(report, {
+      total,
+      limit: Number.isFinite(input) ? input : null,
+      groups: {
+        ...groups,
+        overhead: total - Object.values(groups).reduce((a, b) => a + b, 0),
+      },
+      sources,
+      mode: retrieval?.mode,
+      notice: retrieval?.notice,
+      conservative,
+      selectionChars: selection.length,
+      omitted: (retrieval?.entries.length || 0) - sources.length,
+      requests: 1,
+    });
   if (stats) {
     console.info('[context]', {
       method: conservative ? 'utf8' : 'o200k',
