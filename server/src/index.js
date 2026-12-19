@@ -5,6 +5,7 @@ import { planReading, runReading } from './reading.js';
 import { resolveChatGPTModel } from './chatgpt.js';
 import { indexFor, versionOf } from './retrieval/index.js';
 import { verifySelection } from './retrieval/source.js';
+import { retrieve } from './retrieval/search.js';
 import fs from 'node:fs';
 import { chatStream, chatOnce } from './llm.js';
 import { readKnowledgeOutput } from './knowledge.js';
@@ -472,6 +473,10 @@ const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(asyn
   const prepare=async(signal,onUsage)=>{
     const model=cfg.mode==='chatgpt'?await resolveChatGPTModel(cfg.chatgptModel,cfg.chatgptEffort,signal):undefined;
     const budget=budgetFor(cfg,model);
+    if(doc && body.context?.version===1 && process.env.WUJIE_RETRIEVAL!=='off' && process.env.WUJIE_LEGACY_CONTEXT!=='1'){
+      const index=await indexFor(doc);
+      budget.retrieval=retrieve(doc,index,body);
+    }
     const report={};
     try{
       const messages=buildMessages(doc,body,{...budget,report});
