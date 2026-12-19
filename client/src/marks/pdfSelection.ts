@@ -26,14 +26,24 @@ export function buildPdfMarkFromRange(range: Range): PdfMarkBuilt | null {
     if (!page || !bounds.width || !bounds.height) continue
 
     const rects: RectN[] = []
+    let offset = 0
+    let length = 0
     const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT)
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.textContent?.trim() || !range.intersectsNode(node)) continue
+      if (!node.textContent?.trim()) continue
+      if (!range.intersectsNode(node)) {
+        if (!length) offset += node.textContent.replace(/\s/g, '').length
+        continue
+      }
       const fragment = document.createRange()
       fragment.selectNodeContents(node)
-      if (node === range.startContainer) fragment.setStart(node, range.startOffset)
+      if (node === range.startContainer) {
+        offset += node.textContent.slice(0, range.startOffset).replace(/\s/g, '').length
+        fragment.setStart(node, range.startOffset)
+      }
       if (node === range.endContainer) fragment.setEnd(node, range.endOffset)
       if (!fragment.toString().trim()) continue
+      length += fragment.toString().replace(/\s/g, '').length
       for (const box of fragment.getClientRects()) {
         const left = Math.max(bounds.left, box.left)
         const top = Math.max(bounds.top, box.top)
@@ -49,7 +59,7 @@ export function buildPdfMarkFromRange(range: Range): PdfMarkBuilt | null {
         anchor ??= { left, top, width, height }
       }
     }
-    if (rects.length) pages.push({ page, rects })
+    if (rects.length) pages.push({ page, rects, offset, length })
   }
   return anchor ? { pages, anchor } : null
 }

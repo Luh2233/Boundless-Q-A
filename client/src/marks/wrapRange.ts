@@ -42,7 +42,7 @@ export function unwrapMark(markId: string) {
 const norm = (s: string) => s.replace(/\s+/g, '')
 
 /** 在 root 内按纯文本查找 target（忽略空白差异），返回覆盖它的 Range；找不到返回 null */
-export function findRangeByText(root: HTMLElement, target: string): Range | null {
+export function findRangeByText(root: HTMLElement, target: string, offset?: number): Range | null {
   const t = norm(target)
   if (!t) return null
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
@@ -59,7 +59,8 @@ export function findRangeByText(root: HTMLElement, target: string): Range | null
     map.push({ node, normStart: acc.length, normEnd: acc.length + s.length })
     acc += s
   }
-  const idx = acc.indexOf(t)
+  const idx = offset !== undefined && acc.startsWith(t, offset) ? offset : acc.indexOf(t)
+  if (offset !== undefined && idx !== offset && acc.indexOf(t, idx + 1) >= 0) return null
   if (idx < 0) return null
   const end = idx + t.length
   const range = document.createRange()

@@ -22,7 +22,7 @@ export function CardBody({ card }: { card: Card }) {
     if (!todo.length) return
     const updates: Record<string, Mark> = {}
     for (const m of todo) {
-      const range = findRangeByText(body, m.text)
+      const range = findRangeByText(body, m.text, m.fork?.offset)
       const anchor = range && wrapRangeWithMark(range, m.id, m.depth)
       updates[m.id] = { ...m, applied: true, dangling: !anchor }
     }
@@ -61,7 +61,7 @@ export function CardBody({ card }: { card: Card }) {
       {card.followups.length > 0 && (
         <div className="followups">
           {card.followups.map((f, i) => (
-            <div className="followup" key={i} data-pending={f.pending ? true : undefined}>
+            <div className="followup" key={i} data-turn={i + 1} data-pending={f.pending || f.failed ? true : undefined}>
               <div className="fu-q">问 · {f.q}</div>
               <div className="fu-a">
                 <Markdown source={f.a} />

@@ -13,6 +13,8 @@ export interface RectN {
 
 export interface PdfMarkPage {
   page: number // 1-based
+  offset?: number // text layer offset ignoring whitespace
+  length?: number
   rects: RectN[] // 相对页面的归一化矩形
 }
 
@@ -23,6 +25,8 @@ export interface Mark {
   pages?: PdfMarkPage[]
   /** card 标注：标注所在的卡片 */
   ownerCardId?: string
+  /** 轮次只追加，首答为 0，后续以原始序号标识（失败也占位）。 */
+  fork?: { start: number; end: number; offset: number; cutoff: number; excluded: number[] }
   text: string
   depth: number
   targetCardId: string | null

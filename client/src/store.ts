@@ -7,6 +7,7 @@ import { buildPdfMarkFromRange } from './marks/pdfSelection.ts'
 import type { AnchorRect } from './marks/pdfSelection.ts'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import { contextAround } from './lib/text.ts'
+import { captureFork } from './context/path.ts'
 
 /* pdf.js 的文档代理放在模块级（不可序列化，不入 store） */
 export const pdfRef: { pdf: PDFDocumentProxy | null } = { pdf: null }
@@ -729,10 +730,11 @@ export const useStore = create<Store>((set, get) => ({
       }))
       anchorScreenRect = built.anchor
     } else {
+      const fork = captureFork(st.cards[owner.cardId], range)
       const wrapped = wrapRangeWithMark(range, markId, depth)
       if (!wrapped) return
       set(s => ({
-        marks: { ...s.marks, [markId]: { id: markId, kind: 'card', ownerCardId: owner.cardId, text, depth, targetCardId: null, createdAt: Date.now(), applied: true } },
+        marks: { ...s.marks, [markId]: { id: markId, kind: 'card', ownerCardId: owner.cardId, fork, text, depth, targetCardId: null, createdAt: Date.now(), applied: true } },
       }))
       anchorScreenRect = wrapped.getBoundingClientRect()
     }
