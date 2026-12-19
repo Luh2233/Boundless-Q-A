@@ -32,6 +32,11 @@ async function collect(gen) {
 
 const base = { baseUrl: 'https://example.test/v1/', apiKey: 'k', model: 'm', messages: [] };
 
+test('未知窗口由上游拒绝时说明输入过长', async () => {
+  await withFetch(() => Response.json({ error: { code: 'context_length_exceeded' } }, { status: 400 }),
+    () => assert.rejects(collect(chatStream(base)), /上下文窗口/));
+});
+
 test('正常流：按行解析出 delta，[DONE] 后停止', async () => {
   const chunks = [
     'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n',

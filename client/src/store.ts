@@ -678,7 +678,6 @@ export const useStore = create<Store>((set, get) => ({
 
   ask: async raw => {
     const question = raw.trim()
-    if (question.length > 2000) return get().setToast('请缩短问题至 2000 字以内。', 'error')
     const st = get()
     if (!question || st.doc) return
     const stage = document.getElementById('stage')
@@ -687,7 +686,7 @@ export const useStore = create<Store>((set, get) => ({
     const point = screenToWorld(Math.max(16, (r.width - CARD_DEFAULT_WIDTH * st.viewport.scale) / 2), Math.max(78, r.height * 0.17), st.viewport)
     const card = newCard(st, question, placeCard(st, point.y, point.x), null, null)
     const conversations = st.conversations.some(item => item.id === st.conversationId)
-      ? st.conversations : [{ id: st.conversationId, title: question }, ...st.conversations]
+      ? st.conversations : [{ id: st.conversationId, title: excerpt(question, 200) }, ...st.conversations]
     if (conversations !== st.conversations) {
       try { localStorage.setItem(conversationsKey, JSON.stringify(conversations)) } catch {
         st.setToast('浏览器未能保存对话列表，请检查存储空间。', 'error')
@@ -701,7 +700,6 @@ export const useStore = create<Store>((set, get) => ({
 
   explainFromSelection: async raw => {
     const question = raw.trim()
-    if (question.length > 2000) return get().setToast('请缩短问题至 2000 字以内。', 'error')
     const st = get()
     const tb = st.selectionToolbar
     if (!tb || !question || !tb.range.commonAncestorContainer.isConnected) return
@@ -771,13 +769,16 @@ export const useStore = create<Store>((set, get) => ({
       } else get().locateCard(card.id)
     }
 
+    const { context } = assemble(get(), card.id, question)
+    // The initial PDF selection already travels in selectionText.
+    if (owner.type === 'pdf') delete context.quote
     await generateCard(card.id, {
       docId: st.doc?.id,
-      selectionText: excerpt(text, 4000),
+      selectionText: text,
       question,
       sourceDesc: owner.type === 'pdf' ? `论文第${owner.page}页` : `卡片#${owner.cardId} 的讲解内容`,
       page: owner.type === 'pdf' ? owner.page : undefined,
-      context: assemble(get(), card.id, question).context,
+      context,
       sourceCardId: parentId ?? undefined,
       cards: [],
       ancestors: [],
@@ -785,7 +786,6 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   followup: async (cardId, question) => {
-    if (question.length > 2000) return get().setToast('请缩短问题至 2000 字以内。', 'error')
     const st = get()
     const card = st.cards[cardId]
     if (card?.status !== 'done' || !question.trim()) return

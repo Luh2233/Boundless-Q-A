@@ -59,8 +59,8 @@ export function assemble(ws: Workspace, id: string, question: string) {
     version: 1,
     items: [],
     recent: recent.map((t) => t.n),
-    pages: pdf?.pages?.slice(0, 32).map(({ page, offset, length }) => ({ page, offset, length })),
-    quote: pdf && excerpt(pdf.text, 4000),
+    pages: pdf?.pages?.map(({ page, offset, length }) => ({ page, offset, length })),
+    quote: pdf?.text,
   }
   const used = new Set(recent.map((t) => t.id + ':' + t.n))
   const selections = new Map(path.filter((p) => p.source?.kind === 'card').map((p) => [p.card.id, p.source!.text]))

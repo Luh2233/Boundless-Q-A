@@ -38,12 +38,18 @@ const string = (s, n) => (typeof s === 'string' ? s.slice(0, n) : '');
 const list = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
 const valid = (n) => Number.isSafeInteger(n) && n >= 0;
 
-export function budgetFor(cfg) {
-  const input = Number(process.env.WUJIE_INPUT_TOKENS) || 12000;
-  const window = Number(process.env.WUJIE_CONTEXT_WINDOW) || 32768;
-  const reserve = Math.max(4096, Number(process.env.WUJIE_OUTPUT_RESERVE) || 5120);
+// Unknown capacity is not a smaller model. Keep selecting relevant context and
+// let the provider enforce its window unless the operator supplied one.
+function tokenLimit(value) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : Infinity;
+}
+
+export function budgetFor(cfg, model = {}, env = process.env) {
+  const window = Math.min(tokenLimit(model.contextWindow), tokenLimit(env.WUJIE_CONTEXT_WINDOW));
+  const reserve = Math.max(4096, Number(env.WUJIE_OUTPUT_RESERVE) || 5120);
   return {
-    input: Math.min(input, window - reserve, 64000),
+    input: Math.min(tokenLimit(env.WUJIE_INPUT_TOKENS), tokenLimit(model.maxInputTokens), window - reserve),
     conservative: cfg.mode !== 'chatgpt' && !/^gpt-/i.test(cfg.model),
   };
 }
@@ -106,9 +112,9 @@ function records(req) {
 
 // Only recover a local passage when the text at the stored position still agrees,
 // or the selection is unique on that page. Never substitute a page prefix.
-function evidence(doc, ctx) {
-  const pages = list(ctx.pages, 32);
-  const quote = string(ctx.quote, 4100).replace(/\s/g, '');
+function evidence(doc, ctx, quote) {
+  const pages = list(ctx.pages, doc.pages.length);
+  quote = quote.replace(/\s/g, '');
   let cursor = 0;
   return pages.map((p) => {
     const page = p?.page;
@@ -167,17 +173,17 @@ function requestedPages(doc, question) {
   });
 }
 
-export function branchMessages(system, doc, req, { input = 12000, conservative = false } = {}) {
+export function branchMessages(system, doc, req, { input = Infinity, conservative = false } = {}) {
   const start = performance.now();
   const ctx = req.context;
-  const question = string(req.question, 2001).trim();
-  if (req.question?.length > 2000) throw new Error('请缩短问题至 2000 字以内。');
-  const selection = string(req.selectionText, 4100);
+  const question = typeof req.question === 'string' ? req.question.trim() : '';
+  const selection = typeof req.selectionText === 'string' ? req.selectionText : '';
+  const quote = typeof ctx.quote === 'string' ? ctx.quote : req.page ? selection : '';
   if (!question && !selection.trim()) throw new Error('缺少选段内容或问题');
   const lead = [
     doc && '【论文】' + string(doc.title, 160),
     selection && '【本次选段】' + string(req.sourceDesc, 120) + '\n' + selection,
-    doc && ctx.quote && ctx.quote !== selection && '【最初的 PDF 划线】' + string(ctx.quote, 4100),
+    doc && quote && quote !== selection && '【最初的 PDF 划线】' + quote,
   ].filter(Boolean);
   const end = '【用户的新问题】' + question;
   const messages = [
@@ -186,19 +192,20 @@ export function branchMessages(system, doc, req, { input = 12000, conservative =
   ];
   const parts = [],
     selected = [];
+  const stats = process.env.WUJIE_CONTEXT_STATS === '1';
   const assemble = () => {
     messages[1].content = [...lead, ...parts, end].join('\n\n');
-    return measure(messages, conservative);
+    return Number.isFinite(input) || stats ? measure(messages, conservative) : 0;
   };
-  let left = input - assemble();
+  let left = Number.isFinite(input) ? input - assemble() : input;
   const tooLong = () => {
-    throw new Error('关键上下文超出模型输入预算，请缩短问题或划选范围。');
+    throw new Error('关键上下文超出当前模型或自定义输入上限，请缩小划选范围或切换到更大窗口的模型。');
   };
   if (left < 0) tooLong();
   function add(text, limit, required = false) {
     const room = Math.min(left - 4, limit);
     if (room < 48) return required ? tooLong() : false;
-    let size = cost(text, conservative);
+    let size = Number.isFinite(room) ? cost(text, conservative) : 0;
     if (size > room) {
       if (required) tooLong();
       if (limit === Infinity) return false;
@@ -226,16 +233,16 @@ export function branchMessages(system, doc, req, { input = 12000, conservative =
     add(row.text, Infinity, true);
     selected.push(row.key);
   }
-  const refs = Array.isArray(doc?.pages) ? evidence(doc, ctx) : [];
+  const refs = Array.isArray(doc?.pages) ? evidence(doc, ctx, quote) : [];
   const requested = Array.isArray(doc?.pages) ? requestedPages(doc, question) : [];
   // Reserve room for the last exchange even when every previous answer is long.
   const core = ['recent', 'source', 'current', 'root']
     .map((kind) => rows.find((row) => row.kind === kind))
     .filter(Boolean);
   const refRoom = Math.min(1800, Math.floor((left * 0.4) / Math.max(1, refs.length + requested.length)));
-  for (const ref of [...refs, ...requested]) {
-    if (!add(ref, refRoom)) tooLong();
-  }
+  for (const ref of requested) if (!add(ref, refRoom)) tooLong();
+  // Neighbouring text is optional when the entire marked passage already fits.
+  for (const ref of refs) if (!add(ref, refRoom) && !quote) tooLong();
   for (const [i, row] of core.entries()) {
     if (!add(row.text, Math.min(2300, Math.floor(left / (core.length - i + 1))))) tooLong();
     selected.push(row.key);
@@ -245,15 +252,21 @@ export function branchMessages(system, doc, req, { input = 12000, conservative =
     if (add(row.text, 1550)) selected.push(row.key);
   }
   if (doc?.pages?.length <= 200 && doc.pages.reduce((s, p) => s + (p?.text?.length || 0), 0) <= 26000) {
-    add('【论文全文】\n' + doc.pages.map((p, i) => '【第' + (i + 1) + '页】' + p.text).join('\n'), Infinity);
+    const markedPage = ctx.pages?.length === 1 ? ctx.pages[0]?.page : undefined;
+    const full = doc.pages.map((p, i) => {
+      const text = p.text || '';
+      const unique = markedPage === i + 1 && quote && text.includes(quote) && text.indexOf(quote) === text.lastIndexOf(quote);
+      return '【第' + (i + 1) + '页】' + (unique ? text.replace(quote, '〔原划线〕') : text);
+    });
+    add('【论文全文】\n' + full.join('\n'), Infinity);
   }
   const total = assemble();
   if (total > input) tooLong();
-  if (process.env.WUJIE_CONTEXT_STATS === '1') {
+  if (stats) {
     console.info('[context]', {
       method: conservative ? 'utf8' : 'o200k',
       total,
-      input,
+      input: Number.isFinite(input) ? input : '未设置',
       bytes: Buffer.byteLength(JSON.stringify(req)),
       ms: Math.round(performance.now() - start),
       selected,

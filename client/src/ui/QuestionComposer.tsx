@@ -38,7 +38,6 @@ export function QuestionComposer() {
       <form className="question-form" onSubmit={event => {
         event.preventDefault()
         if (!question.trim()) return
-        if (question.trim().length > 2000) return useStore.getState().setToast('请缩短问题至 2000 字以内。', 'error')
         void ask(question)
         setQuestion('')
       }}>

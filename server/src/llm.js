@@ -30,6 +30,9 @@ export async function* chatStream({
   });
   if (!res.ok) {
     const t = await res.text().catch(() => '');
+    if (/context_length_exceeded|input_too_long|maximum context length/i.test(t)) {
+      throw new Error('输入超过当前模型的上下文窗口，请缩小划选范围或切换到更大窗口的模型。');
+    }
     throw new Error(`模型服务返回 ${res.status}：${t.slice(0, 400)}`);
   }
   if (!res.body) throw new Error('模型服务未返回流式响应体');

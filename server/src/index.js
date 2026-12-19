@@ -333,10 +333,14 @@ app.post('/api/context/summary', route(async (req, res) => {
   ];
   const { signal, release } = makeAbort(res, 25000);
   try {
-    const { input, conservative } = budgetFor(cfg);
-    if (measure(messages, conservative) > input) return res.json({ picks: [] });
+    const prepare = model => {
+      const { input, conservative } = budgetFor(cfg, model);
+      if (measure(messages, conservative) > input) throw new Error('记忆筛选超出模型容量');
+      return messages;
+    };
     let output = '';
-    for await (const chunk of modelStream({ ...cfg, messages, signal, maxTokens: 128 })) {
+    const prompt = mode === 'chatgpt' ? prepare : prepare();
+    for await (const chunk of modelStream({ ...cfg, messages: prompt, signal, maxTokens: 128 })) {
       output += chunk;
       if (output.length > 100) break;
     }
@@ -421,7 +425,8 @@ const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(asyn
   let messages;
   try {
     const doc = body.docId ? await store.getDoc(body.docId) : null;
-    messages = buildMessages(doc, body, budgetFor(cfg));
+    const prepare = model => buildMessages(doc, body, budgetFor(cfg, model));
+    messages = cfg.mode === 'chatgpt' ? prepare : prepare();
   } catch (err) {
     if (err instanceof InvalidIdError) return res.status(400).json({ error: '无效的文档 ID' });
     return res.status(400).json({ error: failMessage(err) });

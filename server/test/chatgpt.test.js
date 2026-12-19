@@ -58,7 +58,7 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
         return Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'test' }] });
       case 'https://api.openai.com/v1/models':
         return Response.json({ models: [
-          { slug: 'gpt-visible', display_name: 'GPT Visible', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }, { effort: 'ultra' }] },
+          { slug: 'gpt-visible', display_name: 'GPT Visible', visibility: 'list', context_window: 128000, max_input_tokens: 100000, supported_reasoning_levels: [{ effort: 'high' }, { effort: 'ultra' }] },
           { slug: 'hidden', display_name: 'Hidden', visibility: 'hide' },
         ] });
       case 'https://api.openai.com/v1/responses':
@@ -114,7 +114,7 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
   await writeChatGPTSession({ ...await readChatGPTSession(), expiresAt: 0 });
   const [models] = await Promise.all([chatgpt.chatgptModels(), chatgpt.chatgptModels()]);
   assert.equal(renewals, 1);
-  assert.deepEqual(models, [{ id: 'gpt-visible', name: 'GPT Visible', efforts: ['high'] }]);
+  assert.deepEqual(models, [{ id: 'gpt-visible', name: 'GPT Visible', efforts: ['high'], contextWindow: 128000, maxInputTokens: 100000 }]);
   await assert.rejects(chatgpt.validateChatGPTModel('gpt-visible', 'low'), { status: 400 });
   await assert.rejects(chatgpt.validateChatGPTModel('gpt-visible', 'ultra'), { status: 400 });
   const config = {
@@ -131,6 +131,13 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
     model: 'gpt-visible', stream: true, store: false, reasoning: { effort: 'high' },
     input: [{ role: 'developer', content: '指令' }, { role: 'user', content: '问题' }],
   });
+  const original = config.messages;
+  config.messages = selected => {
+    assert.deepEqual(selected, models[0]);
+    return original;
+  };
+  assert.equal(await generate(), '讲解');
+  config.messages = original;
   // A completed response may repeat the entire text, even after streamed deltas.
   for (const text of ['提炼', '统计🌊', 'x\ny']) {
     const full = { type: 'response.completed', response: { output: [
@@ -145,6 +152,8 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
   streamBody = undefined;
   responseFailure = { code: 'invalid_value', param: 'reasoning.effort' };
   await assert.rejects(generate(), { status: 400, message: /不支持所选推理强度/ });
+  responseFailure = { code: 'context_length_exceeded' };
+  await assert.rejects(generate(), /上下文窗口/);
   responseFailure = undefined;
   completed = false;
   await assert.rejects(generate(), /流式回答提前断开/);

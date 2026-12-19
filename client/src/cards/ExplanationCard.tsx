@@ -86,7 +86,6 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
   const sendFollowup = () => {
     const question = q.trim()
     if (!question || card.status !== 'done') return
-    if (question.length > 2000) return useStore.getState().setToast('请缩短问题至 2000 字以内。', 'error')
     setQ('')
     followup(card.id, question)
   }

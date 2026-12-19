@@ -79,6 +79,18 @@ test('旧存档只继承唯一命中的追问，重复、孤儿或循环不猜�
 })
 
 import { assemble } from '../src/context/assemble.ts'
+test('长 PDF 划线保留中部与第 33 页，历史仍按当前分支和相关性筛选', () => {
+  const one = card(1, 100)
+  const mark = edge(one)
+  mark.text = '前文。'.repeat(2000) + '唯一条件' + '后文。'.repeat(2000)
+  mark.pages = Array.from({ length: 33 }, (_, i) => ({ page: i + 1, rects: [] }))
+  const ws = { cards: { 1: one, 2: card(2) }, marks: { m1: mark } }
+  const { context, followups } = assemble(ws, '1', '继续')
+  assert.equal(context.quote, mark.text)
+  assert.equal(context.pages?.at(-1)?.page, 33)
+  assert.equal(followups.length, 4)
+  assert.ok(context.items.every(item => item.id === '1'))
+})
 test('100 轮后取回第 13 轮，额外 200 个分支不影响请求，明确比较才跨分支', () => {
   const one = card(1, 100)
   one.followups[12] = { q: '用抛硬币举例', a: '正面为蓝色' }

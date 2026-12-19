@@ -284,6 +284,9 @@ async function access(signal, rejectedToken) {
 
 function inferenceError(issue, status) {
   const code = issue?.code;
+  if (code === 'context_length_exceeded' || code === 'input_too_long') {
+    return error('输入超过当前模型的上下文窗口，请缩小划选范围或切换到更大窗口的模型。', 400);
+  }
   if (code === 'subscription_sharing_usage_unavailable') {
     return error('暂时无法查询 ChatGPT 订阅额度，请稍后重试。', 503);
   }
@@ -344,28 +347,37 @@ export async function chatgptModels({ refresh = false, signal } = {}) {
     const known = /^gpt-(?:6(?:\.\d+)?|5\.6)(?:-|$)/.test(model.slug);
     const supported = model.supported_reasoning_levels ?? model.supported_reasoning_efforts;
     const values = Array.isArray(supported) ? supported.map(item => item?.effort ?? item) : known ? fallbackEfforts : [];
-    return { id: model.slug, name: model.display_name, efforts: EFFORTS.filter(effort => values.includes(effort)) };
+    const entry = { id: model.slug, name: model.display_name, efforts: EFFORTS.filter(effort => values.includes(effort)) };
+    if (Number.isSafeInteger(model.context_window) && model.context_window > 0) entry.contextWindow = model.context_window;
+    if (Number.isSafeInteger(model.max_input_tokens) && model.max_input_tokens > 0) entry.maxInputTokens = model.max_input_tokens;
+    return entry;
   });
   signal.throwIfAborted();
   catalog = { token, models, expires: Date.now() + 300_000 };
   return models;
 }
 
-export async function validateChatGPTModel(model, effort, signal) {
+async function resolveChatGPTModel(model, effort, signal) {
   const models = await chatgptModels({ signal });
   const selected = model ? models.find(item => item.id === model) : models[0];
   if (!selected) throw error('此账号当前无法使用所选模型，请重新选择。', 400);
   if (effort && !selected.efforts.includes(effort)) throw error('所选模型不支持此推理强度。', 400);
-  return selected.id;
+  return selected;
+}
+
+export async function validateChatGPTModel(model, effort, signal) {
+  return (await resolveChatGPTModel(model, effort, signal)).id;
 }
 
 export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, signal }) {
   const active = connection.signal;
   signal = signal ? AbortSignal.any([signal, active]) : active;
-  const model = await validateChatGPTModel(chatgptModel, chatgptEffort, signal);
+  const selected = await resolveChatGPTModel(chatgptModel, chatgptEffort, signal);
+  // Build the prompt from the same catalog entry used to issue this request.
+  if (typeof messages === 'function') messages = messages(selected);
   let token = await access(signal);
   const requestBody = JSON.stringify({
-    model, store: false, stream: true,
+    model: selected.id, store: false, stream: true,
     input: messages.map(({ role, content }) => ({ role: role === 'system' ? 'developer' : role, content })),
     ...(chatgptEffort ? { reasoning: { effort: chatgptEffort } } : {}),
   });
