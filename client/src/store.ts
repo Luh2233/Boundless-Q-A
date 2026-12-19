@@ -176,6 +176,7 @@ async function generateCard(cardId: string, payload: api.ExplainPayload | api.Fo
     onError(message: string) { reply.error = message || '生成失败' },
   }
   const { signal } = reply.controller
+  Object.assign(payload,{docVersion:useStore.getState().doc?.version})
   if ('ancestors' in payload) await api.streamExplain(payload, callbacks, memo => { reply.memo = memo }, signal)
   else await api.streamFollowup(payload, callbacks, signal)
   if (!activeRequests.delete(reply)) return
@@ -531,7 +532,7 @@ export const useStore = create<Store>((set, get) => ({
         }
         if (version !== documentVersion) return
         meta = { id, title: metadata?.title || titleOverride || `文档 ${id.slice(0, 6)}`, pages }
-        await api.saveDocMeta(meta)
+        meta.version = (await api.saveDocMeta(meta)).version
       }
       if (version !== documentVersion) return
 

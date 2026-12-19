@@ -22,7 +22,23 @@ export const uploadPdf = (file: File) =>
     return (await r.json()) as { id: string; duplicate: boolean }
   })
 
-export const saveDocMeta = (doc: DocMeta) => json('/api/documents', { method: 'POST', body: JSON.stringify(doc) })
+async function transfer(value: unknown): Promise<RequestInit> {
+  const body = JSON.stringify(value)
+  if (body.length < 3_000_000) return { method:'POST', headers:{'Content-Type':'application/json'}, body }
+  const bytes = new TextEncoder().encode(body)
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
+  const digest = Array.from(hash, b=>b.toString(16).padStart(2,'0')).join('')
+  const chunks:BlobPart[]=[]
+  for(let start=0;start<bytes.length;start+=1048576){
+    const frame = bytes.subarray(start,start+1048576)
+    const header = new DataView(new ArrayBuffer(8))
+    header.setUint32(0,chunks.length/2)
+    header.setUint32(4,frame.length)
+    chunks.push(header,frame)
+  }
+  return {method:'POST',headers:{'Content-Type':'application/x-wujie-frames','X-Content-Digest':digest},body:new Blob(chunks)}
+}
+export const saveDocMeta = async (doc: DocMeta) => json<{version:string}>('/api/documents', await transfer(doc))
 export const listDocs = (history = false) => json<{ id: string; title: string; numPages: number; updatedAt: number }[]>(history ? '/api/documents?history=1' : '/api/documents')
 export const getDoc = (id: string) => json<DocMeta>(`/api/documents/${id}`)
 export const deleteDoc = (id: string) => json(`/api/documents/${id}`, { method: 'DELETE' })
@@ -62,19 +78,19 @@ export const disconnectChatGPT = () =>
 
 /* ---------- SSE 流式 ---------- */
 
+import { confirmReading } from './context/confirm'
+import type { ReadingPlan } from './context/confirm'
 interface StreamCbs {
   onDelta: (t: string) => void
   onDone?: () => void
   onError?: (msg: string) => void
 }
 
-async function readSSE(url: string, body: unknown, cbs: StreamCbs, onMemo?: (m: CardMemo) => void, signal?: AbortSignal) {
+async function readSSE(url: string, body: object, cbs: StreamCbs, onMemo?: (m: CardMemo) => void, signal?: AbortSignal): Promise<void> {
   let res: Response
   try {
     res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      ...await transfer(body),
       signal,
     })
   } catch (e) {
@@ -83,12 +99,21 @@ async function readSSE(url: string, body: unknown, cbs: StreamCbs, onMemo?: (m: 
   }
   if (!res.ok || !res.body) {
     const t = await res.text().catch(() => '')
-    cbs.onError?.(t.slice(0, 200) || `请求失败 ${res.status}`)
+    let message = t.slice(0,200)
+    try { message=JSON.parse(t).error || message } catch { /* plain response */ }
+    cbs.onError?.(message || `请求失败 ${res.status}`)
     return
   }
   try {
     for await (const ev of modelEvents(res.body)) {
       if (ev === '[DONE]') break
+      if (ev.type==='confirm') {
+        const plan = ev.plan as ReadingPlan
+        if ('readingToken' in body) return cbs.onError?.('阅读范围已变化，请重新提问。')
+        const choice = await confirmReading(plan,signal)
+        if (choice !== 'read') return cbs.onError?.(choice==='reduce'?'请重新划选较小的范围。':'已取消分批阅读，未发送给模型。')
+        return readSSE(url,{...body,readingToken:plan.token},cbs,onMemo,signal)
+      }
       if (ev.type === 'delta' && typeof ev.text === 'string') cbs.onDelta(ev.text)
       else if (ev.type === 'memo') onMemo?.(ev.memo as CardMemo)
       else if (ev.type === 'done') return cbs.onDone?.()

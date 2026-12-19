@@ -173,7 +173,7 @@ function requestedPages(doc, question) {
   });
 }
 
-export function branchMessages(system, doc, req, { input = Infinity, conservative = false } = {}) {
+export function branchMessages(system, doc, req, { input = Infinity, conservative = false, report, retrieval } = {}) {
   const start = performance.now();
   const ctx = req.context;
   const question = typeof req.question === 'string' ? req.question.trim() : '';
@@ -187,25 +187,27 @@ export function branchMessages(system, doc, req, { input = Infinity, conservativ
   ].filter(Boolean);
   const end = '【用户的新问题】' + question;
   const messages = [
-    { role: 'system', content: system + instructions },
+    { role: 'system', content: system + instructions + (retrieval ? citationRules : '') },
     { role: 'user', content: '' },
   ];
   const parts = [],
     selected = [];
   const stats = process.env.WUJIE_CONTEXT_STATS === '1';
+  const groups = { system:cost(messages[0].content,conservative), question:cost(end,conservative),
+    selection:cost(lead.join('\n\n'),conservative), history:0, memory:0, evidence:0 };
   const assemble = () => {
     messages[1].content = [...lead, ...parts, end].join('\n\n');
-    return Number.isFinite(input) || stats ? measure(messages, conservative) : 0;
+    return Number.isFinite(input) || stats || report ? measure(messages, conservative) : 0;
   };
   let left = Number.isFinite(input) ? input - assemble() : input;
   const tooLong = () => {
-    throw new Error('关键上下文超出当前模型或自定义输入上限，请缩小划选范围或切换到更大窗口的模型。');
+    throw Object.assign(new Error('关键上下文超出当前模型或自定义输入上限，请缩小划选范围或切换到更大窗口的模型。'), { code:'CAPACITY' });
   };
   if (left < 0) tooLong();
-  function add(text, limit, required = false) {
+  function add(text, limit, required = false, group='history') {
     const room = Math.min(left - 4, limit);
     if (room < 48) return required ? tooLong() : false;
-    let size = Number.isFinite(room) ? cost(text, conservative) : 0;
+    let size = cost(text, conservative);
     if (size > room) {
       if (required) tooLong();
       if (limit === Infinity) return false;
@@ -225,43 +227,56 @@ export function branchMessages(system, doc, req, { input = Infinity, conservativ
       }
     }
     parts.push(text);
+    groups[group]+=size;
     left -= size + 4;
     return true;
   }
   const rows = records(req);
   for (const row of rows.filter((r) => pinned.has(r.kind))) {
-    add(row.text, Infinity, true);
+    add(row.text, Infinity, true, row.kind==='constraint'?'memory':'history');
     selected.push(row.key);
   }
-  const refs = Array.isArray(doc?.pages) ? evidence(doc, ctx, quote) : [];
-  const requested = Array.isArray(doc?.pages) ? requestedPages(doc, question) : [];
+  const refs = !retrieval && Array.isArray(doc?.pages) ? evidence(doc, ctx, quote) : [];
+  const requested = !retrieval && Array.isArray(doc?.pages) ? requestedPages(doc, question) : [];
   // Reserve room for the last exchange even when every previous answer is long.
   const core = ['recent', 'source', 'current', 'root']
     .map((kind) => rows.find((row) => row.kind === kind))
     .filter(Boolean);
   const refRoom = Math.min(1800, Math.floor((left * 0.4) / Math.max(1, refs.length + requested.length)));
-  for (const ref of requested) if (!add(ref, refRoom)) tooLong();
+  for (const ref of requested) if (!add(ref, refRoom,false,'evidence')) tooLong();
   // Neighbouring text is optional when the entire marked passage already fits.
-  for (const ref of refs) if (!add(ref, refRoom) && !quote) tooLong();
+  for (const ref of refs) if (!add(ref, refRoom,false,'evidence') && !quote) tooLong();
   for (const [i, row] of core.entries()) {
-    if (!add(row.text, Math.min(2300, Math.floor(left / (core.length - i + 1))))) tooLong();
+    if (!add(row.text, Math.min(2300, Math.floor(left / (core.length - i + (retrieval ? 3 : 1)))))) tooLong();
     selected.push(row.key);
+  }
+  const sources=[];
+  if (retrieval) {
+    if (retrieval.notice) add('【检索提示】'+retrieval.notice, Infinity, true, 'evidence');
+    for(const {source,text} of retrieval.entries){
+      const id='E'+(sources.length+1);
+      if (add('【'+id+' · 第'+source.page+'页】'+text, Infinity, false,'evidence')) sources.push({...source,id});
+    }
   }
   for (const row of rows) {
     if (pinned.has(row.kind) || core.includes(row)) continue;
-    if (add(row.text, 1550)) selected.push(row.key);
+    if (add(row.text, 1550, false, row.kind==='note'?'memory':'history')) selected.push(row.key);
   }
-  if (doc?.pages?.length <= 200 && doc.pages.reduce((s, p) => s + (p?.text?.length || 0), 0) <= 26000) {
+  if (!retrieval && doc?.pages?.length <= 200 && doc.pages.reduce((s, p) => s + (p?.text?.length || 0), 0) <= 26000) {
     const markedPage = ctx.pages?.length === 1 ? ctx.pages[0]?.page : undefined;
     const full = doc.pages.map((p, i) => {
       const text = p.text || '';
       const unique = markedPage === i + 1 && quote && text.includes(quote) && text.indexOf(quote) === text.lastIndexOf(quote);
       return '【第' + (i + 1) + '页】' + (unique ? text.replace(quote, '〔原划线〕') : text);
     });
-    add('【论文全文】\n' + full.join('\n'), Infinity);
+    add('【论文全文】\n' + full.join('\n'), Infinity, false,'evidence');
   }
   const total = assemble();
   if (total > input) tooLong();
+  if(report) Object.assign(report,{total,limit:Number.isFinite(input)?input:null,groups:{
+    ...groups,overhead:total-Object.values(groups).reduce((a,b)=>a+b,0)
+  },sources,mode:retrieval?.mode,notice:retrieval?.notice,conservative,
+    omitted:(retrieval?.entries.length||0)-sources.length,requests:1});
   if (stats) {
     console.info('[context]', {
       method: conservative ? 'utf8' : 'o200k',
@@ -274,3 +289,6 @@ export function branchMessages(system, doc, req, { input = Infinity, conservativ
   }
   return messages;
 }
+
+export const citationRules = `
+论文证据的编号由系统分配。依据原文的结论后紧跟方括号编号，例如 [E1]，多条分别写 [E1][E2]。仅使用本轮提供的编号，勿将引用写入代码或公式。文中提到的其他研究与当前研究分开。保留反面证据和限定条件，资料不足时直接指出缺口，不捏造页码。若提供章节概览，说明覆盖范围。`;

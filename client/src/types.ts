@@ -72,6 +72,7 @@ export interface Card {
 }
 
 export interface DocMeta {
+  version?: string
   id: string
   title: string
   pages: { index: number; text: string }[]

@@ -10,7 +10,7 @@ import { modelEvents } from '../../shared/events.mjs';
  */
 export async function* chatStream({
   baseUrl, apiKey, model, messages,
-  temperature = 0.6, maxTokens = 4096, signal,
+  temperature = 0.6, maxTokens = 4096, signal, onUsage,
 }) {
   const url = String(baseUrl || '').replace(/\/+$/, '') + '/chat/completions';
   const res = await fetch(url, {
@@ -39,6 +39,7 @@ export async function* chatStream({
 
   for await (const event of modelEvents(res.body)) {
     if (event === '[DONE]') return;
+    if (event.usage) onUsage?.(event.usage);
     if (event.error) throw new Error(event.error.message || '模型服务返回错误，请重试。');
     const choice = event.choices?.[0];
     const text = choice?.delta?.content;

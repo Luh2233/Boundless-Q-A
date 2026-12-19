@@ -357,7 +357,7 @@ export async function chatgptModels({ refresh = false, signal } = {}) {
   return models;
 }
 
-async function resolveChatGPTModel(model, effort, signal) {
+export async function resolveChatGPTModel(model, effort, signal) {
   const models = await chatgptModels({ signal });
   const selected = model ? models.find(item => item.id === model) : models[0];
   if (!selected) throw error('此账号当前无法使用所选模型，请重新选择。', 400);
@@ -369,7 +369,7 @@ export async function validateChatGPTModel(model, effort, signal) {
   return (await resolveChatGPTModel(model, effort, signal)).id;
 }
 
-export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, signal }) {
+export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, signal, onUsage, singleAttempt }) {
   const active = connection.signal;
   signal = signal ? AbortSignal.any([signal, active]) : active;
   const selected = await resolveChatGPTModel(chatgptModel, chatgptEffort, signal);
@@ -393,7 +393,7 @@ export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, si
         });
       } catch (err) {
         signal.throwIfAborted();
-        if (retriedConnection || !connectErrors.has(err.cause?.code)) {
+        if (singleAttempt || retriedConnection || !connectErrors.has(err.cause?.code)) {
           throw error('后端无法连接 OpenAI 推理服务，请检查网络后重试。', 503);
         }
         retriedConnection = true;
@@ -402,7 +402,7 @@ export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, si
     }
   };
   let res = await reply();
-  if (res.status === 401) {
+  if (res.status === 401 && !singleAttempt) {
     await res.body?.cancel().catch(() => {});
     token = await access(signal, token);
     signal.throwIfAborted();
@@ -421,6 +421,7 @@ export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, si
         yield event.delta;
       }
       if (event.type === 'response.completed') {
+        if(event.response?.usage) onUsage?.(event.response.usage);
         if (!emitted) {
           for (const item of event.response?.output ?? []) {
             if (item.type !== 'message') continue;

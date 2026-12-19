@@ -1,5 +1,10 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { budgetFor, measure } from './context.js';
+import { planReading, runReading } from './reading.js';
+import { resolveChatGPTModel } from './chatgpt.js';
+import { indexFor, versionOf } from './retrieval/index.js';
+import { verifySelection } from './retrieval/source.js';
 import fs from 'node:fs';
 import { chatStream, chatOnce } from './llm.js';
 import { readKnowledgeOutput } from './knowledge.js';
@@ -62,7 +67,7 @@ app.use((req, res, next) => {
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Content-Digest');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -70,6 +75,25 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: JSON_LIMIT }));
+// Publish only complete, verified transfers, without changing the global JSON limit.
+app.post(['/api/documents','/api/explain','/api/followup'],
+  express.raw({type:'application/x-wujie-frames',limit:'128mb'}),(req,res,next)=>{
+    if(!Buffer.isBuffer(req.body))return next();
+    try{
+      const parts=[];
+      let pos=0;
+      while(pos<req.body.length){
+        const n=req.body.readUInt32BE(pos+4);
+        if(!n||n>1048576||pos+8+n>req.body.length||req.body.readUInt32BE(pos)!==parts.length)throw new Error();
+        parts.push(req.body.subarray(pos+8,pos+8+n));
+        pos+=8+n;
+      }
+      const data=Buffer.concat(parts);
+      if(createHash('sha256').update(data).digest('hex')!==req.get('X-Content-Digest'))throw new Error();
+      req.body=JSON.parse(data.toString('utf8'));
+      next();
+    }catch{res.status(400).json({error:'分段数据不完整，请重新提交。'})}
+  });
 
 /* ---------------- SSE 工具 ---------------- */
 
@@ -117,12 +141,19 @@ function requireLocalChatGPT(req) {
 const route = handler => (req, res, next) => Promise.resolve().then(() => handler(req, res)).catch(next);
 
 /** 统一把 SSE 生成流程包起来：hold-back 转发 + 记忆元数据 + 错误帧。 */
-async function streamInto(res, cfg, messages, { timeoutMs, withMemo }) {
+async function streamInto(res, cfg, prepare, { timeoutMs, withMemo }) {
   const gate = withMemo ? createMemoGate() : null;
   const { signal, release } = makeAbort(res, timeoutMs);
   const heartbeat = setInterval(() => { if (!res.destroyed) res.write(': heartbeat\n\n'); }, 15_000);
   try {
-    for await (const chunk of modelStream({ ...cfg, messages, signal })) {
+    const usages=[];
+    const onUsage=u=>usages.push({input:u.input_tokens??u.prompt_tokens,output:u.output_tokens??u.completion_tokens,
+      reasoning:u.output_tokens_details?.reasoning_tokens??u.completion_tokens_details?.reasoning_tokens});
+    const prepared=await prepare(signal,onUsage);
+    if(!prepared)return;
+    const {messages,report}=prepared;
+    sse(res,{type:'context',report});
+    for await (const chunk of modelStream({ ...cfg, messages, signal,onUsage,singleAttempt:report.mode==='batch' })) {
       if (gate) {
         const out = gate.push(chunk);
         if (out) sse(res, { type: 'delta', text: out });
@@ -135,6 +166,7 @@ async function streamInto(res, cfg, messages, { timeoutMs, withMemo }) {
       if (tail) sse(res, { type: 'delta', text: tail });
       sse(res, { type: 'memo', memo: parseMemo(gate.full).memo });
     }
+    if(usages.length)sse(res,{type:'context',report:{...report,usages}});
     sse(res, { type: 'done' });
   } catch (err) {
     if (res.destroyed) return false;
@@ -274,7 +306,10 @@ app.post('/api/documents', route(async (req, res) => {
   if (!await store.saveDocMeta({ id, title: name, pages }, { requireUpload: true })) {
     return res.status(404).json({ error: 'PDF 文件不存在或已删除' });
   }
-  res.json({ ok: true });
+  const saved=await store.getDoc(id);
+  if(!saved)return res.status(404).json({error:'文档已删除'});
+  warmIndex(saved);
+  res.json({ ok: true, version:versionOf(saved) });
 }));
 
 app.get('/api/documents', route(async (req, res) => {
@@ -284,7 +319,8 @@ app.get('/api/documents', route(async (req, res) => {
 app.get('/api/documents/:id', requireValidId, route(async (req, res) => {
   const doc = await store.getDoc(req.params.id);
   if (!doc) return res.status(404).json({ error: '文档不存在' });
-  res.json({ id: doc.id, title: doc.title, pages: doc.pages });
+  warmIndex(doc);
+  res.json({ id: doc.id, title: doc.title, pages: doc.pages, version:versionOf(doc) });
 }));
 
 app.delete('/api/documents/:id', requireValidId, route(async (req, res) => {
@@ -419,25 +455,47 @@ app.post('/api/knowledge/summarize', route(async (req, res) => {
   }
 }));
 
+function warmIndex(doc) {
+  if(process.env.WUJIE_RETRIEVAL!=='off') void indexFor(doc).catch(()=>{});
+}
+
 const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(async (req, res) => {
   const body = req.body || {};
   const cfg = await store.getConfig();
-  let messages;
-  try {
-    const doc = body.docId ? await store.getDoc(body.docId) : null;
-    const prepare = model => buildMessages(doc, body, budgetFor(cfg, model));
-    messages = cfg.mode === 'chatgpt' ? prepare : prepare();
-  } catch (err) {
-    if (err instanceof InvalidIdError) return res.status(400).json({ error: '无效的文档 ID' });
-    return res.status(400).json({ error: failMessage(err) });
-  }
-
   if (cfg.mode === 'chatgpt') requireLocalChatGPT(req);
+  const doc=body.docId ? await store.getDoc(body.docId) : null;
+  if(body.docId&&!doc)return res.status(404).json({error:'文档不存在或已删除'});
+  const ranges=verifySelection(doc,body);
+  if(cfg.mode==='api'&&!cfg.apiKey){
+    try{buildMessages(doc,body,budgetFor(cfg))}catch(err){return res.status(400).json({error:failMessage(err)})}
+  }
+  const prepare=async(signal,onUsage)=>{
+    const model=cfg.mode==='chatgpt'?await resolveChatGPTModel(cfg.chatgptModel,cfg.chatgptEffort,signal):undefined;
+    const budget=budgetFor(cfg,model);
+    const report={};
+    try{
+      const messages=buildMessages(doc,body,{...budget,report});
+      return {messages,report};
+    }catch(e){
+      if(e.code!=='CAPACITY')throw e;
+      const plan=planReading(doc,body,budget,ranges);
+      if(body.readingToken!==plan.summary.token){
+        sse(res,{type:'confirm',plan:plan.summary});
+        return;
+      }
+      return runReading(plan,budget,async messages=>{
+        signal.throwIfAborted();
+        let out='';
+        for await(const delta of modelStream({...cfg,messages,signal,onUsage,singleAttempt:true,maxTokens:Math.min(512,Math.floor(plan.room/3))}))out+=delta;
+        return out;
+      },(done,count)=>sse(res,{type:'progress',done,count}));
+    }
+  };
   sseInit(res);
   if (cfg.mode === 'api' && !cfg.apiKey) {
     await emitDemo(res, demo(body), withMemo);
   } else {
-    await streamInto(res, cfg, messages, { timeoutMs, withMemo });
+    await streamInto(res, cfg, prepare, { timeoutMs:body.readingToken?Math.max(timeoutMs,600000):timeoutMs, withMemo });
   }
   res.end();
 });
