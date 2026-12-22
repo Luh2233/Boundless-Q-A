@@ -1,5 +1,17 @@
 // DOM 文本范围 → <mark> 标注 的封装与按文本重定位（刷新后恢复）
 
+// Use the same text coordinates when creating and restoring a fork. Browser
+// selection strings and DOM Range offsets disagree on user-select:none.
+export function answerText(range: Range, visible?: string) {
+  if (range.commonAncestorContainer instanceof Text)
+    return range.commonAncestorContainer.parentElement?.closest('button') ? '' : visible ?? range.toString()
+  const copy = range.cloneContents()
+  if (visible && !copy.querySelector('button')) return visible
+  copy.querySelectorAll('button').forEach(el => el.remove())
+  const text = copy.textContent ?? ''
+  return visible && norm(visible) === norm(text) ? visible : text
+}
+
 /** 在拆分节点之前记录偏移，避免 DOM 变动改变选区边界。 */
 export function wrapRangeWithMark(range: Range, markId: string, depth: number): HTMLElement | null {
   const ancestor = range.commonAncestorContainer
@@ -19,6 +31,7 @@ export function wrapRangeWithMark(range: Range, markId: string, depth: number): 
   }))
   let anchor: HTMLElement | null = null
   for (const { node, start, end } of slices) {
+    if (node.parentElement?.closest('button')) continue
     if (!node.data.slice(start, end).trim()) continue
     if (end < node.length) node.splitText(end)
     const selected = start ? node.splitText(start) : node
@@ -49,7 +62,7 @@ export function findRangeByText(root: HTMLElement, target: string, offset?: numb
   const nodes: Text[] = []
   let n: Node | null
   while ((n = walker.nextNode())) {
-    if ((n as Text).length) nodes.push(n as Text)
+    if ((n as Text).length && !n.parentElement?.closest('button')) nodes.push(n as Text)
   }
   // 拼接所有文本并记录归一化偏移 → 节点的映射
   let acc = ''

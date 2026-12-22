@@ -29,17 +29,40 @@ export function CardBody({ card }: { card: Card }) {
     useStore.setState(s => ({ marks: { ...s.marks, ...updates }, edgesVersion: s.edgesVersion + 1 }))
   }, [card.status, card.id])
 
-  const hasPendingFollowup = card.followups.some(f => f.pending)
+  const pending = card.followups.at(-1)?.pending ? card.followups.length : 0
   useEffect(() => {
     const body = bodyRef.current
     const scroller = body?.closest<HTMLElement>('.card-body-wrap')
-    if (!hasPendingFollowup || !body || !scroller) return
-    const showFollowup = () => { scroller.scrollTop = scroller.scrollHeight }
-    showFollowup()
-    const observer = new ResizeObserver(showFollowup)
+    if (!pending || !body || !scroller) return
+    let following = true
+    let previous = scroller.scrollTop
+    const track = () => {
+      const distance = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+      if (distance <= 3) following = true
+      else if (scroller.scrollTop < previous) following = false
+      previous = scroller.scrollTop
+    }
+    const pause = (event: WheelEvent) => {
+      if (event.deltaY < 0 && scroller.scrollHeight > scroller.clientHeight) following = false
+    }
+    const follow = () => {
+      if (!following) return
+      const selection = document.getSelection()
+      if (selection && !selection.isCollapsed && body.contains(selection.anchorNode)) return
+      scroller.scrollTop = scroller.scrollHeight
+      previous = scroller.scrollTop
+    }
+    follow()
+    scroller.addEventListener('scroll', track)
+    scroller.addEventListener('wheel', pause, { passive: true })
+    const observer = new ResizeObserver(follow)
     observer.observe(body)
-    return () => observer.disconnect()
-  }, [hasPendingFollowup])
+    return () => {
+      observer.disconnect()
+      scroller.removeEventListener('scroll', track)
+      scroller.removeEventListener('wheel', pause)
+    }
+  }, [pending])
 
   return (
     <div
@@ -48,7 +71,7 @@ export function CardBody({ card }: { card: Card }) {
       ref={bodyRef}
       style={{ fontSize: `${16 * card.fontScale}px` }}
     >
-      <Markdown key={done ? 'done' : 'generating'} source={card.content} report={card.report} />
+      <Markdown source={card.content} report={card.report} />
       {card.status === 'streaming' && !card.content && (
         <div className="card-loading">
           <span className="dot" /><span className="dot" /><span className="dot" />

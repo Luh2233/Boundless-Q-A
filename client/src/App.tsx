@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useStore } from './store'
+import { answerText } from './marks/wrapRange'
 import { CanvasStage } from './canvas/CanvasStage'
 import { SelectionToolbar } from './ui/SelectionToolbar'
 import { TopBar } from './ui/TopBar'
@@ -48,7 +49,7 @@ function useGlobalSelection() {
       }
       if (!owner) return hide()
 
-      const text = sel.toString()
+      const text = owner.type === 'card' ? answerText(range, sel.toString()) : sel.toString()
       if (!text.trim()) return hide()
 
       const rect = range.getBoundingClientRect()

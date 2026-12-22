@@ -4,6 +4,7 @@
 // 注意本模块只做「上下文装配 + 输出结构化」，不发起任何模型调用；
 // 流式转发与 hold-back 由 index.js 通过 createMemoGate() 驱动。
 
+import { answerStyle } from './answer.js';
 import { branchMessages } from './context.js';
 export const MEMO_MARKER = '---MEMO---';
 
@@ -19,42 +20,18 @@ const LIMITS = {
   cardConcepts: 8,
 };
 
-const SYSTEM_EXPLAIN = `你是「无界问答」画布上的论文讲解智能体。用户正在一张无限画布上阅读论文：他会划选论文原文、或划选你之前生成的讲解内容，请你针对选段生成一张新的讲解卡片。
-
-## 你掌握的材料
-- 论文全文或有页码的节选，以实际提供的证据为准
-- 画布记忆中相关卡片的摘要或原问答，可能只提供节选
-
-## 讲解要求
-1. 若有用户的问题，开头直接回答问题，之后只展开回答所需的选段细节。若只有选段，用一句加粗的话讲明选段的核心意思。
-2. 然后用二级标题分小节展开：
-   - **拆解**：选段里每个关键概念/术语，用大白话和贴切的类比讲透，必要时举个小例子。
-   - **在论文中的位置**：这段在整个论证链条里起什么作用，与前后文、方法或实验的关系。
-   - **联系**：若「画布记忆」中已有相关的讲解卡片（编号对应），明确指出本讲解与卡片#几 呼应或深化；没有相关内容时可省略此节。
-3. 数学表达式用 $...$（行内）或 $$...$$（独立公式）书写 LaTeX。
-4. 用中文讲解；术语首次出现时在括号里给出英文原文。
-5. 语气像一位耐心的学长：准确、克制、不堆砌背景；论文未说明的内容明说「论文未说明」。
-6. 长度聚焦选段本身，不写无关的长篇背景。
-
-## 输出格式（严格遵守）
-先输出讲解正文（Markdown）。正文结束后，另起一行输出分隔标记：
+function answerPrompt(doc, req, followup = false) {
+  const role = followup
+    ? '沿当前分支只答新增疑问，指代不明先澄清。'
+    : '若有选段，围绕选段讲解。没有明确问题时，先加粗一句核心意思。';
+  const ending = followup
+    ? '不要输出 ---MEMO--- 标记。'
+    : `正文结束后另起一行输出分隔标记和一行 JSON，供系统记录，格式如下：
 ---MEMO---
-随后输出一行 JSON（供系统建立记忆，用户不会看到）：
-{"summary":"不超过30字的卡片摘要","concepts":["关键词",...],"related":[相关卡片编号,...]}
-related 只能从「画布记忆」列出的编号中选取；没有就给空数组。不要输出 JSON 之外的任何解释。`;
-
-const SYSTEM_QUESTION = `你是「无界问答」画布上的讲解助手。用中文直接回答用户的问题，或结合上层讲解解释用户划选的文字。
-开头给出核心答案，再用清晰的分段、具体例子或必要的公式帮助理解。数学表达式使用 $...$ 或 $$...$$。
-保持聚焦和简洁，区分事实和推测。已有画布卡片确实相关时可以提及。
-正文用 Markdown。正文之后另起一行输出 ---MEMO---，再输出一行 JSON：
 {"summary":"不超过30字的讲解标题","concepts":["关键词"],"related":[]}
-related 只填画布记忆中的相关卡片编号。`;
-
-const SYSTEM_FOLLOWUP = `你是「无界问答」的讲解助手。用户正在一张讲解卡片下追问。
-参考该卡片的讲解和已有追问；若提供了论文文本，也可以结合论文回答。
-请直接回答用户的问题：准确、聚焦，必要时给例子和公式（$...$ 或 $$...$$），
-若与画布上其他讲解相关可以顺带指出。用中文回答，术语标注英文。
-不要输出 ---MEMO--- 标记。`;
+related 只能填画布记忆中相关的卡片编号，没有就留空。JSON 后不要追加文字。`;
+  return ['你是「无界问答」的讲解助手。' + role, answerStyle(req.question, !!doc), ending].join('\n');
+}
 
 const str = v => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const clip = (v, n) => {
@@ -93,7 +70,7 @@ function memoryIndex(cards) {
 
 export function buildExplainMessages(doc, req = {}, budget) {
   if (req.context?.version === 1 && process.env.WUJIE_LEGACY_CONTEXT !== '1') {
-    return branchMessages(doc ? SYSTEM_EXPLAIN : SYSTEM_QUESTION, doc, req, budget);
+    return branchMessages(answerPrompt(doc, req), doc, req, budget);
   }
   const selectionText = str(req.selectionText);
   const question = clip(req.question, LIMITS.question).trim();
@@ -122,14 +99,14 @@ export function buildExplainMessages(doc, req = {}, budget) {
   if (question) parts.push(`【用户的问题】${question}`);
 
   return [
-    { role: 'system', content: doc ? SYSTEM_EXPLAIN : SYSTEM_QUESTION },
+    { role: 'system', content: answerPrompt(doc, req) },
     { role: 'user', content: parts.join('\n\n') },
   ];
 }
 
 export function buildFollowupMessages(doc, req = {}, budget) {
   if (req.context?.version === 1 && process.env.WUJIE_LEGACY_CONTEXT !== '1') {
-    return branchMessages(SYSTEM_FOLLOWUP, doc, req, budget);
+    return branchMessages(answerPrompt(doc, req, true), doc, req, budget);
   }
   const question = clip(req.question, LIMITS.question).trim();
   if (!question) throw new Error('缺少追问内容');
@@ -157,7 +134,7 @@ export function buildFollowupMessages(doc, req = {}, budget) {
 
   parts.push(`【用户的新问题】${question}`);
   return [
-    { role: 'system', content: SYSTEM_FOLLOWUP },
+    { role: 'system', content: answerPrompt(doc, req, true) },
     { role: 'user', content: parts.join('\n\n') },
   ];
 }

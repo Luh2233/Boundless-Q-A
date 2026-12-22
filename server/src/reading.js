@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { measure, citationRules } from './context.js';
 import { sourceFor } from './retrieval/source.js';
+import { answerStyle } from './answer.js';
 
 const pair = (system, content) => [
   { role: 'system', content: system },
@@ -56,7 +57,8 @@ export function planReading(doc, body, budget, ranges = []) {
   const suffix =
     '\n分支条件：' + constraints + (notice ? '\n检索提示：' + notice : '') + '\n原问题：' + question;
   const size = (m) => measure(m, conservative);
-  const base = size(pair(combine + citationRules, suffix));
+  const finalPrompt = combine + '\n' + answerStyle(question, !!doc) + citationRules;
+  const base = size(pair(finalPrompt, suffix));
   const room = input - base - 96;
   if (!text || !Number.isFinite(room) || room < 240)
     throw new Error('当前窗口无法容纳问题及必要条件，请缩短问题或更换模型。');
@@ -109,6 +111,7 @@ export function planReading(doc, body, budget, ranges = []) {
     .digest('hex');
   return {
     parts,
+    finalPrompt,
     notice,
     retrievalInfo: budget.retrieval?.info,
     summary: { token, requests, estimated, batches: parts.length, characters: text.length },
@@ -159,7 +162,7 @@ export async function runReading(plan, budget, complete, progress) {
       notes = next;
     }
     const content = notes.join('\n');
-    const messages = pair(combine + citationRules, content + suffix);
+    const messages = pair(plan.finalPrompt, content + suffix);
     account(messages);
     return {
       messages,

@@ -60,8 +60,7 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
     }))
   }
 
-  /* 卡片独立缩放：原生捕获监听（React 合成滚轮在 root 委托，晚于 stage 的原生监听，
-     无法拦截；捕获阶段 stopPropagation 才能只缩卡片不缩画布） */
+  /* 正文先响应滚动，再在卡片层拦住事件，避免传到画布。 */
   const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = rootRef.current
@@ -77,9 +76,9 @@ export const ExplanationCard = memo(function ExplanationCard({ card }: { card: C
       e.stopPropagation()
       setCardFontScale(card.id, e.deltaY < 0 ? 0.1 : -0.1)
     }
-    el.addEventListener('wheel', onWheel, { capture: true, passive: false })
+    el.addEventListener('wheel', onWheel, { passive: false })
     return () => {
-      el.removeEventListener('wheel', onWheel, { capture: true })
+      el.removeEventListener('wheel', onWheel)
       ro.disconnect()
     }
   }, [card.id, setCardFontScale, bumpEdges])

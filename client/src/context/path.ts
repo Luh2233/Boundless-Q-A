@@ -1,4 +1,5 @@
 import type { Card, Mark, FollowUp } from '../types'
+import { answerText } from '../marks/wrapRange.ts'
 
 export interface Workspace {
   cards: Record<string, Card>
@@ -35,7 +36,7 @@ export function captureFork(card: Card, range: Range) {
     card,
     turn(range.startContainer),
     turn(range.endContainer),
-    prefix.toString().replace(/\s/g, '').length,
+    answerText(prefix).replace(/\s/g, '').length,
   )
 }
 
