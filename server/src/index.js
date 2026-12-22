@@ -5,8 +5,9 @@ import { planReading, runReading } from './reading.js';
 import { resolveChatGPTModel } from './chatgpt.js';
 import { indexFor, releaseIndex, versionOf } from './retrieval/index.js';
 import { verifySelection, sourceFor } from './retrieval/source.js';
-import { retrieve, searchQuery } from './retrieval/search.js';
-import { vectorsFor, cancelVectors, semanticRank } from './retrieval/semantic.js';
+import { searchDocument } from './retrieval/search.js';
+import { requested } from './retrieval/query.js';
+import { vectorsFor, cancelVectors } from './retrieval/semantic.js';
 import fs from 'node:fs';
 import { chatStream, chatOnce } from './llm.js';
 import { readKnowledgeOutput } from './knowledge.js';
@@ -479,17 +480,18 @@ const generationRoute = (buildMessages, demo, timeoutMs, withMemo) => route(asyn
     const budget=budgetFor(cfg,model);
     if(budget.input<=0)throw new Error('当前模型窗口不足以预留回答空间，请检查模型窗口与预留配置。');
     if(doc && body.context?.version===1 && process.env.WUJIE_RETRIEVAL!=='off' && process.env.WUJIE_LEGACY_CONTEXT!=='1'){
-      const index=await Promise.race([
-        indexFor(doc).catch(()=>null),
+      const building=indexFor(doc);
+      const explicit=requested(String(body.question||''),doc.pages.length).explicit;
+      const index=explicit ? await building : await Promise.race([
+        building.catch(()=>null),
         new Promise(resolve=>setTimeout(()=>resolve(null),450).unref()),
       ]);
       const job=index&&vectorsFor(doc,index);
-      const semantic=job?.vectors?await semanticRank(job.vectors,searchQuery(body.question||body.selectionText)).catch(()=>null):null;
-      if(index) budget.retrieval=retrieve(doc,index,body,semantic);
+      if(index) budget.retrieval=await searchDocument(doc,index,body,job?.vectors,signal);
       else budget.retrieval={mode:'local',entries:ranges.slice(0,8).map(r=>({
         source:sourceFor(doc,r),text:'〔原划线〕',
       })),markedPages:ranges.map(r=>r.page),notice:'全文索引尚未就绪，仅依据本次选段和分支记录回答。'};
-      if(job&&!semantic)budget.retrieval.notice+='本轮使用关键词检索，语义索引尚未就绪。';
+      if(job&&!job.vectors && budget.retrieval.mode==='keyword')budget.retrieval.notice+='本轮使用关键词检索，语义索引尚未就绪。';
       signal.throwIfAborted();
       const current=await store.getDoc(doc.id);
       if(!current||versionOf(current)!==versionOf(doc))throw new Error('文档已删除或更新，请重新打开。');

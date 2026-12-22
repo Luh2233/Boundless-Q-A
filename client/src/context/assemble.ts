@@ -28,6 +28,7 @@ export interface BranchContext {
   quote?: string
   items: Item[]
   recent: number[]
+  clue?: { id: string; n: number; refs: { docId: string; version: string; page: number; offset: number }[] }
 }
 
 export function excerpt(text: string, max: number, needle = '') {
@@ -63,6 +64,16 @@ export function assemble(ws: Workspace, id: string, question: string) {
     quote: pdf?.text,
   }
   const used = new Set(recent.map((t) => t.id + ':' + t.n))
+  // Only carry references actually cited at this fork, never all search candidates.
+  const ancestor = path.at(-2)
+  const clue = named[0] ?? recent.at(-1) ?? tip.turns[0] ??
+    ancestor?.turns.find(t => ancestor.selected.includes(t.n) && !superseded.has(t))
+  if (clue && !superseded.has(clue)) {
+    const report = clue.n ? clue.original?.report : ws.cards[clue.id]?.report
+    const refs = report?.sources.filter(s => clue.a.includes('[' + s.id + ']'))
+      .map(({ docId, version, page, offset }) => ({ docId, version, page, offset }))
+    if (refs?.length) context.clue = { id: clue.id, n: clue.n, refs }
+  }
   const selections = new Map(path.filter((p) => p.source?.kind === 'card').map((p) => [p.card.id, p.source!.text]))
   if (notices.length) context.items.push({ kind: 'notice', id, n: 0, q: '', a: notices.join(' ') })
   let remaining = 36000

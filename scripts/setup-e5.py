@@ -1,6 +1,7 @@
 """Fetch the optional local E5 assets. Does not read any application documents."""
 import hashlib
 import os
+import argparse
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
@@ -21,17 +22,17 @@ def digest(source):
     return checksum.hexdigest()
 
 
-def install():
-    ROOT.mkdir(parents=True, exist_ok=True)
-    for remote, name, expected in FILES:
-        path = ROOT / name
+def install(root=ROOT, base=BASE, files=FILES):
+    root.mkdir(parents=True, exist_ok=True)
+    for remote, name, expected in files:
+        path = root / name
         if path.exists() and digest(path) == expected:
             print('Verified', name)
             continue
-        with NamedTemporaryFile(dir=ROOT, delete=False) as tmp:
+        with NamedTemporaryFile(dir=root, delete=False) as tmp:
             staging = Path(tmp.name)
         try:
-            with urlopen(BASE + remote, timeout=90) as response, staging.open('wb') as out:
+            with urlopen(base + remote, timeout=90) as response, staging.open('wb') as out:
                 for chunk in iter(lambda: response.read(1024 * 1024), b''):
                     out.write(chunk)
             if digest(staging) != expected:
@@ -43,4 +44,12 @@ def install():
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--reranker', action='store_true', help='Also install the optional BGE cross-encoder')
+    args = parser.parse_args()
     install()
+    if args.reranker:
+        install(ROOT.parent / 'bge', 'https://huggingface.co/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101/', [
+            ('tokenizer.json', 'tokenizer.json', '48564c5c7d3fa64d85d95e65414a542385f88b0f128fd8d4163fd7a57f2be05c'),
+            ('onnx/model_quantized.onnx', 'model.onnx', 'dd98f3e67837d23210a6b7550c08cced4f61845b940ac45be3565840a10f3244'),
+        ])

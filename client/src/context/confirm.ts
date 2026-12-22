@@ -12,7 +12,7 @@ export function confirmReading(plan: ReadingPlan, signal?: AbortSignal) {
     const dialog = document.createElement('dialog')
     dialog.className = 'reading-confirm'
     const title = document.createElement('h3')
-    title.textContent = '选段超出当前模型的阅读范围'
+    title.textContent = '选段或指定材料超出当前模型的阅读范围'
     const description = document.createElement('p')
     description.textContent = `共 ${plan.characters} 个字符，分 ${plan.batches} 批阅读。含汇总需 ${plan.requests} 次模型请求，预计总输入不超过 ${plan.estimated.toLocaleString()} Token，可能增加费用。汇总仅阅读各批笔记。`
     dialog.append(title, description)

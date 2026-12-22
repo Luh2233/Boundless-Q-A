@@ -6,6 +6,7 @@ try {
     const rank = async (doc, index, q) => {
       const vectors = await vectorsFor(doc, index)?.ready;
       if (!vectors) throw new Error('未加载本地 E5，请参考 README 安装模型。');
+      if (mode === 'hybrid') return vectors;
       return { ...(await semanticRank(vectors, q)), only: mode === 'semantic' };
     };
     const result = await evaluate(['baseline', 'keyword'].includes(mode) ? null : rank, mode);
@@ -19,7 +20,7 @@ try {
         c.semantic < 8 ||
         c.cross < 8 ||
         c.missing !== 12 ||
-        Object.values(c).reduce((a, b) => a + b, 0) - c.missing < 44
+        Object.values(c).reduce((a, b) => a + b, 0) - c.missing < 47
       )
         process.exitCode = 1;
     }

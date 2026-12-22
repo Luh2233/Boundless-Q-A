@@ -3,7 +3,7 @@ import { countTokens } from 'gpt-tokenizer/encoding/o200k_base';
 import { readIndex, saveIndex } from '../store.js';
 
 export const versionOf = (doc) => doc.version || String(doc.updatedAt ?? 'draft');
-const revision = 'paragraph-v2/';
+const revision = 'paragraph-v3/';
 const words = (s) =>
   s
     .normalize('NFKC')
@@ -53,6 +53,7 @@ function* chunks(text) {
 
 export async function buildIndex(doc) {
   const chunksById = [],
+    aliases = new Map(),
     postings = Object.create(null),
     margins = new Map();
   let total = 0,
@@ -67,23 +68,41 @@ export async function buildIndex(doc) {
     if (i % 4 === 0) await yieldLoop();
     const text = page.text;
     const first = text.trim().split('\n', 1)[0];
-    if (first.length < 110 && header.test(first)) section = first;
+    for (const [, zh, en] of text.matchAll(
+      /([\p{Script=Han}]{2,12})\s*[（(]([A-Za-z][A-Za-z -]{1,60})[）)]/gu,
+    ))
+      aliases.set(zh, en);
+    // A standalone subheading ends the previous section. Don't prefix a new
+    // Funding or Methods paragraph with an unrelated heading from an earlier page.
+    if (
+      first.length < 110 &&
+      (header.test(first) ||
+        (text.includes('\n') && /^(?:[A-Z][a-z-]*|[\p{Script=Han}]{2,12})$/u.test(first)))
+    )
+      section = first;
     for (const range of chunks(text)) {
       const raw = text.slice(range.start, range.end);
       const body = raw
         .split('\n')
         .filter((line) => !(margins.get(line) >= Math.max(3, doc.pages.length * 0.35)))
         .join('\n');
-      const ids = terms(body),
+      const heading = section && !raw.trimStart().startsWith(section) ? section : '';
+      const ids = terms(heading + '\n' + body),
         id = chunksById.length;
       const freq = new Map();
       for (const t of ids) freq.set(t, (freq.get(t) || 0) + 1);
       for (const [term, count] of freq) (postings[term] ??= []).push([id, count]);
       total += ids.length;
-      chunksById.push({ ...range, page: i + 1, section, words: ids.length });
+      chunksById.push({ ...range, page: i + 1, section, heading, words: ids.length });
     }
   }
-  return { key: revision + versionOf(doc), chunks: chunksById, postings, avg: total / chunksById.length || 1 };
+  return {
+    key: revision + versionOf(doc),
+    chunks: chunksById,
+    postings,
+    aliases: [...aliases],
+    avg: total / chunksById.length || 1,
+  };
 }
 // The document store intentionally doesn't retain oversized papers. Keep a
 // single in-flight/result entry by revision even if the object was reloaded.

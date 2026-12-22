@@ -1,7 +1,7 @@
 import { paper, cases, request, sections } from './paper.mjs';
 import { buildFollowupMessages } from '../src/agent.js';
 import { buildIndex } from '../src/retrieval/index.js';
-import { retrieve, searchQuery } from '../src/retrieval/search.js';
+import { retrieve, searchQuery, searchDocument } from '../src/retrieval/search.js';
 
 export async function evaluate(semantic, mode = 'keyword') {
   const doc = paper(300),
@@ -13,7 +13,9 @@ export async function evaluate(semantic, mode = 'keyword') {
     const retrieval =
       mode === 'baseline'
         ? undefined
-        : retrieve(doc, index, req, semantic && (await semantic(doc, index, searchQuery(c.question))));
+        : mode === 'hybrid'
+          ? await searchDocument(doc, index, req, await semantic(doc, index))
+          : retrieve(doc, index, req, semantic && (await semantic(doc, index, searchQuery(c.question))));
     const report = {};
     const messages = buildFollowupMessages(doc, req, { report, retrieval });
     const text = messages[1].content;

@@ -79,6 +79,18 @@ test('旧存档只继承唯一命中的追问，重复、孤儿或循环不猜�
 })
 
 import { assemble } from '../src/context/assemble.ts'
+test('分叉时仅传实际引用的本轮出处，去掉未引用候选和后来追加的追问', () => {
+  const parent = card(1, 1), child = card(2)
+  child.status = 'streaming'
+  const mark = edge(child, parent)
+  mark.fork = snapshotFork(parent, 1, 1, 0)
+  const ref = { id: 'E1', docId: 'doc', version: 'v1', page: 18, offset: 2, length: 1, snippet: '字', before: '', after: '' }
+  parent.followups[0].a = '引用 [E1]'
+  parent.followups[0].report = { total: 100, requests: 1, limit: null, sources: [ref, { ...ref, id: 'E2', page: 19 }] }
+  parent.followups.push({ q: '后来的问题', a: '答复 [E1]' })
+  const { context } = assemble({ cards: { 1: parent, 2: child }, marks: { m2: mark } }, '2', '它指什么？')
+  assert.deepEqual(context.clue, { id: '1', n: 1, refs: [{ docId: 'doc', version: 'v1', page: 18, offset: 2 }] })
+})
 test('长 PDF 划线保留中部与第 33 页，历史仍按当前分支和相关性筛选', () => {
   const one = card(1, 100)
   const mark = edge(one)

@@ -282,13 +282,13 @@ export function branchMessages(
   const sources = [];
   if (retrieval) {
     if (retrieval.notice) add('【检索提示】' + retrieval.notice, Infinity, true, 'evidence');
-    for (const { source, text } of retrieval.entries) {
+    for (const { source, text, required } of retrieval.entries) {
       const id = 'E' + (sources.length + 1);
       const link =
         text.includes('〔原划线〕') && pages?.includes(source.page)
           ? '（本证据包含上方已核对的 PDF 划线原句，〔原划线〕标出该句在本页的位置。）'
           : '';
-      if (add('【' + id + ' · 第' + source.page + '页】' + link + text, Infinity, false, 'evidence'))
+      if (add('【' + id + ' · 第' + source.page + '页】' + link + text, Infinity, required, 'evidence'))
         sources.push({ ...source, id });
     }
   }
@@ -323,6 +323,7 @@ export function branchMessages(
       sources,
       mode: retrieval?.mode,
       notice: retrieval?.notice,
+      retrievalInfo: retrieval?.info,
       conservative,
       selectionChars: selection.length,
       omitted: (retrieval?.entries.length || 0) - sources.length,

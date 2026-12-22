@@ -76,6 +76,7 @@ export function ContextDetails({ card, close }: { card: Card; close: () => void 
               {u.reasoning !== undefined && '（含推理 ' + u.reasoning + '）'}
             </p>
           ))}
+          {report.retrievalInfo && <p>{report.retrievalInfo}</p>}
           {report.notice && <p>{report.notice}</p>}
           {!!report.omitted && <p>容量不足，已省略 {report.omitted} 个候选片段。</p>}
           {report.sources.map((s) => (
