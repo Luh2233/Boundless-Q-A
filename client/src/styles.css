@@ -789,6 +789,8 @@ button { transition: color .14s, background-color .14s, border-color .14s; }
 .md > :last-child { margin-bottom: 0; }
 
 .md p { margin: .72em 0; text-wrap: pretty; }
+/* Preserve plain line lists. Markdown hard breaks already emit <br> and a newline. */
+.md p:not(:has(br)) { white-space-collapse: preserve-breaks; }
 .md hr { border: 0; border-top: 1px solid var(--hairline); margin: 1.2em 0; }
 .md :is(h1,h2,h3,h4,h5,h6) {
   font: 600 1em/1.48 var(--sans);

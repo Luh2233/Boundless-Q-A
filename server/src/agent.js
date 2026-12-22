@@ -20,7 +20,7 @@ const LIMITS = {
   cardConcepts: 8,
 };
 
-function answerPrompt(doc, req, followup = false) {
+function answerPrompt(doc, followup = false) {
   const role = followup
     ? '沿当前分支只答新增疑问，指代不明先澄清。'
     : '若有选段，围绕选段讲解。没有明确问题时，先加粗一句核心意思。';
@@ -30,7 +30,7 @@ function answerPrompt(doc, req, followup = false) {
 ---MEMO---
 {"summary":"不超过30字的讲解标题","concepts":["关键词"],"related":[]}
 related 只能填画布记忆中相关的卡片编号，没有就留空。JSON 后不要追加文字。`;
-  return ['你是「无界问答」的讲解助手。' + role, answerStyle(req.question, !!doc), ending].join('\n');
+  return ['你是「无界问答」的讲解助手。' + role, answerStyle(!!doc), ending].join('\n');
 }
 
 const str = v => (typeof v === 'string' ? v : v == null ? '' : String(v));
@@ -70,7 +70,7 @@ function memoryIndex(cards) {
 
 export function buildExplainMessages(doc, req = {}, budget) {
   if (req.context?.version === 1 && process.env.WUJIE_LEGACY_CONTEXT !== '1') {
-    return branchMessages(answerPrompt(doc, req), doc, req, budget);
+    return branchMessages(answerPrompt(doc), doc, req, budget);
   }
   const selectionText = str(req.selectionText);
   const question = clip(req.question, LIMITS.question).trim();
@@ -99,14 +99,14 @@ export function buildExplainMessages(doc, req = {}, budget) {
   if (question) parts.push(`【用户的问题】${question}`);
 
   return [
-    { role: 'system', content: answerPrompt(doc, req) },
+    { role: 'system', content: answerPrompt(doc) },
     { role: 'user', content: parts.join('\n\n') },
   ];
 }
 
 export function buildFollowupMessages(doc, req = {}, budget) {
   if (req.context?.version === 1 && process.env.WUJIE_LEGACY_CONTEXT !== '1') {
-    return branchMessages(answerPrompt(doc, req, true), doc, req, budget);
+    return branchMessages(answerPrompt(doc, true), doc, req, budget);
   }
   const question = clip(req.question, LIMITS.question).trim();
   if (!question) throw new Error('缺少追问内容');
@@ -134,7 +134,7 @@ export function buildFollowupMessages(doc, req = {}, budget) {
 
   parts.push(`【用户的新问题】${question}`);
   return [
-    { role: 'system', content: answerPrompt(doc, req, true) },
+    { role: 'system', content: answerPrompt(doc, true) },
     { role: 'user', content: parts.join('\n\n') },
   ];
 }

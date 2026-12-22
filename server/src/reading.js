@@ -57,7 +57,7 @@ export function planReading(doc, body, budget, ranges = []) {
   const suffix =
     '\n分支条件：' + constraints + (notice ? '\n检索提示：' + notice : '') + '\n原问题：' + question;
   const size = (m) => measure(m, conservative);
-  const finalPrompt = combine + '\n' + answerStyle(question, !!doc) + citationRules;
+  const finalPrompt = combine + '\n' + answerStyle(!!doc) + citationRules;
   const base = size(pair(finalPrompt, suffix));
   const room = input - base - 96;
   if (!text || !Number.isFinite(room) || room < 240)

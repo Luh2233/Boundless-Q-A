@@ -7,6 +7,7 @@ import type { Root, Element, ElementContent } from 'hast'
 import type { ContextReport } from '../types'
 import { Citation } from './Citation'
 import { evidenceWarning } from './checkEvidence'
+import { answerFormatting } from './answerFormatting'
 
 // Only ordinary text in the parsed answer can create a citation. Code, links,
 // math and arbitrary model-supplied URLs never become application actions.
@@ -150,7 +151,7 @@ export const Markdown = memo(function Markdown({
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={report?.mode ? [rehypeKatex, citationPlugin] : [rehypeKatex]}
+        rehypePlugins={report?.mode ? [answerFormatting, rehypeKatex, citationPlugin] : [answerFormatting, rehypeKatex]}
         components={components}
       >
         {source}

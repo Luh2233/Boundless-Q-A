@@ -5,40 +5,47 @@ import { planReading, runReading } from '../src/reading.js';
 
 const doc = { title: '小样本实验', pages: [{ text: '材料' }] };
 const ctx = { version: 1, items: [] };
-test('首答、派生、追问按当前问题组织内容，保留正文与记忆分隔约定', () => {
-  for (const [question, pattern] of [
-    ['样本量是什么意思？', /例子/],
-    ['如何推导标准误？', /分步推导/],
-    ['对比两个研究的差异', /表格/],
-    ['一句话解释什么是样本', /省去标题/],
-    ['有什么局限？', /隐含条件/],
-    ['这一步为什么成立？', /省略的中间步骤/],
-    ['请展开介绍样本量的定义', /补足必要前提/],
-  ]) {
-    for (const build of [buildExplainMessages, buildFollowupMessages]) {
-      for (const d of [null, doc]) {
-        const messages = build(d, { question, selectionText: '选段', context: ctx });
-        const system = messages[0].content;
-        assert.match(system, pattern);
+test('问题措辞不改变系统指令，格式要求和划线原样交给模型', () => {
+  const questions = [
+    '只给答案，别一步步展开。',
+    '我不是问定义，为什么这里能取倒数？',
+    '这一步为什么成立？',
+    '用两列比较两者的差异',
+    '请不要使用表格，详细推导。',
+    '我在核对笔记。'.repeat(30) + '只给样本量。',
+    'Explain in one sentence.',
+  ];
+  for (const build of [buildExplainMessages, buildFollowupMessages]) {
+    for (const d of [null, doc]) {
+      for (const context of [ctx, undefined]) {
+        const messages = (question) => build(d, { question, selectionText: '划线原句', context });
+        const system = messages('为什么？')[0].content;
         assert.ok(system.includes('$$...$$'));
         assert.equal(system.includes('原文事实'), !!d);
         assert.equal(system.includes('不要输出 ---MEMO---'), build === buildFollowupMessages);
-        assert.ok(messages[1].content.endsWith(question));
-        assert.doesNotMatch(system, /在论文中的位置/);
+        for (const question of questions) {
+          const [instruction, user] = messages(question);
+          assert.equal(instruction.content, system);
+          assert.ok(user.content.endsWith(question));
+          if (context || build === buildExplainMessages) assert.ok(user.content.includes('划线原句'));
+        }
       }
     }
   }
 });
 
-test('长问题只查一个事实，短问题要求重建推导时分别控制深度', () => {
-  const prompt = (question) => buildFollowupMessages(doc, { question, context: ctx })[0].content;
-  assert.match(
-    prompt('我想核对一下自己读论文时做的笔记。'.repeat(30) + '只给样本量的结果。'),
-    /单项事实一两句/,
-  );
-  assert.match(prompt('怎么来的？'), /中间步骤/);
-  assert.doesNotMatch(prompt('一句话说这步为什么成立'), /省略的中间步骤/);
-  assert.match(prompt('不要只用一句话，详细说明'), /补足必要前提/);
+test('没有附加问题的划线可独立讲解，追问保留更正且不继承旧格式指令', () => {
+  const selectionText = '方差缩小到原来的四分之一。';
+  const first = buildExplainMessages(null, { selectionText, context: ctx });
+  assert.ok(first[1].content.includes(selectionText));
+  assert.match(first[0].content, /没有明确问题/);
+  const context = {
+    ...ctx,
+    items: [{ kind: 'constraint', id: '1', n: 2, q: '更正为独立抽样。上题用三列表格。' }],
+  };
+  const [system, user] = buildFollowupMessages(null, { question: '用一句话解释', context });
+  assert.doesNotMatch(system.content, /三列表格|用一句话解释/);
+  assert.match(user.content, /更正为独立抽样[\s\S]*用一句话解释$/);
 });
 
 test('分批只在最终汇总时使用回答结构，保持默认次数与引文规则', async () => {
@@ -52,12 +59,12 @@ test('分批只在最终汇总时使用回答结构，保持默认次数与引�
     plan,
     budget,
     async (messages) => {
-      assert.doesNotMatch(messages[0].content, /Markdown 表格/);
+      assert.doesNotMatch(messages[0].content, /中文 Markdown/);
       return '材料摘要';
     },
     () => {},
   );
-  assert.match(result.messages[0].content, /Markdown 表格/);
+  assert.match(result.messages[0].content, /中文 Markdown/);
   assert.match(result.messages[0].content, /证据的编号/);
   assert.equal(result.report.requests, plan.summary.requests);
 });
