@@ -138,7 +138,9 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
         const pad = span * scale / matrix.a / 2 + 16
         return Math.max(pad, Math.min(v, size - pad))
       }
-      const x = clamp(q.left - box.left + width / 2, box.width, width)
+      const x = tree.offsetWidth * scale <= box.width - 32
+        ? (box.width - tree.offsetWidth * scale) / 2 + dx * scale
+        : clamp(q.left - box.left + width / 2, box.width, width)
       const y = clamp(a.top - box.top + a.height / 2, box.height, height)
       setView({ x: x - offset - dx * scale, y: y - tree.offsetTop - dy * scale, scale })
     }
@@ -268,11 +270,20 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
 
 export function KnowledgeLibrary() {
   const { maps, open, current, saveError, setOpen, select, remove } = useLibrary()
-  useEffect(()=>{
-    const close=()=>setOpen(false)
-    window.addEventListener('wujie-close-library',close)
-    return ()=>window.removeEventListener('wujie-close-library',close)
-  },[setOpen])
+  const [readingPdf, setReadingPdf] = useState(false)
+  useEffect(() => {
+    const suspend = () => {
+      setReadingPdf(true)
+      setOpen(false)
+    }
+    const resume = () => setOpen(true)
+    window.addEventListener('wujie-close-library', suspend)
+    window.addEventListener('wujie-return-library', resume)
+    return () => {
+      window.removeEventListener('wujie-close-library', suspend)
+      window.removeEventListener('wujie-return-library', resume)
+    }
+  }, [setOpen])
   const dialog = useRef<HTMLDialogElement>(null)
   const map = maps.find(item => item.id === current)
   const topics = useRef<HTMLDetailsElement>(null)
@@ -280,7 +291,11 @@ export function KnowledgeLibrary() {
 
   useEffect(() => {
     const element = dialog.current
-    if (open && element && !element.open) element.showModal()
+    if (open && element && !element.open) {
+      element.showModal()
+      window.dispatchEvent(new Event('wujie-library-open'))
+      setReadingPdf(false)
+    }
     if (!open && element?.open) element.close()
   }, [open])
 
@@ -318,7 +333,7 @@ export function KnowledgeLibrary() {
         <button className="ghost-btn" onClick={() => setOpen(false)}><Icon name="back" size={16} />返回画布</button>
       </header>
       {saveError && <p className="knowledge-save-error" role="alert">{saveError}</p>}
-      {open && (map ? <MapCanvas key={map.id} map={map} /> : <div className="knowledge-empty">
+      {(open || readingPdf) && (map ? <MapCanvas key={map.id} map={map} /> : <div className="knowledge-empty">
         <Icon name="branch" size={34} />
         <h3>还没有思维导图</h3>
         <p>打开讲解小窗的「⋯」菜单，选择「创建思维导图并导入知识库」。</p>

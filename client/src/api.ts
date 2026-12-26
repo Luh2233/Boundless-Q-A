@@ -42,7 +42,7 @@ async function framed(body:string):Promise<RequestInit>{
   return {method:'POST',headers:{'Content-Type':'application/x-wujie-frames','X-Content-Digest':digest},body:new Blob(chunks)}
 }
 export const saveDocMeta = async (doc: DocMeta) => json<{version:string}>('/api/documents', await transfer(doc))
-export const listDocs = (history = false) => json<{ id: string; title: string; numPages: number; updatedAt: number }[]>(history ? '/api/documents?history=1' : '/api/documents')
+export const listDocs = (history = false) => json<{ id: string; title: string; numPages: number; version: string; updatedAt: number }[]>(history ? '/api/documents?history=1' : '/api/documents')
 export const getDoc = (id: string) => json<DocMeta>(`/api/documents/${id}`)
 export const deleteDoc = (id: string) => json(`/api/documents/${id}`, { method: 'DELETE' })
 export const getDocFileUrl = (id: string) => `/api/documents/${id}/file`

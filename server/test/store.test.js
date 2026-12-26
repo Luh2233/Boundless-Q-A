@@ -123,7 +123,7 @@ test('文档和历史菜单始终与磁盘模型一致，包括保存、删除�
         const row = rows.find(item => item.id === id);
         const visible = doc && (!withHistory || state?.cards?.length);
         assert.deepEqual(row, visible ? {
-          id, title: doc.title, numPages: doc.pages.length, updatedAt: withHistory ? state.savedAt : doc.updatedAt,
+          id, title: doc.title, version: doc.version, numPages: doc.pages.length, updatedAt: withHistory ? state.savedAt : doc.updatedAt,
         } : undefined);
         if (row) row.title = '不允许调用方改写缓存';
       }

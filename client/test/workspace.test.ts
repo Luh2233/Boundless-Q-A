@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { setImmediate as tick } from 'node:timers/promises'
 import { useStore, completedFollowups } from '../src/store.ts'
 import { startKnowledgeSync, useLibrary, knowledgeQuestion, summarizeMap, useMapGeneration } from '../src/knowledge/library.ts'
+import { matchesCitation } from '../src/pdf/citation.ts'
+import { snapshotOrigin } from '../src/knowledge/origin.ts'
 import { zoomAround } from '../src/geom.ts'
 import type { Card, Mark } from '../src/types.ts'
 
@@ -236,4 +238,145 @@ test('存储空间不足时先丢弃可重建的记忆索引，仍无法保存�
   useStore.setState({cards:{1:original}})
   store().switchConversation('next')
   assert.ok(warnings.some(w=>w.includes('尚未保存')))
+})
+
+test('按原始轮次保留真实选段，重复语句、旧数据和错位文档不补猜上下文', () => {
+  const parent = card('1')
+  parent.content = '首答中有原句。'
+  parent.followups = Array.from({ length: 13 }, (_, i) => ({ q: '问', a: '追问' + (i + 1) + '有原句。', failed: i === 1 }))
+  const mark: Mark = { id: 'm', kind: 'card', ownerCardId: '1', text: '原句', depth: 2, targetCardId: '2', createdAt: 0 }
+  assert.equal(snapshotOrigin(mark, parent)?.context, undefined)
+  for (const n of [0, 13]) {
+    mark.fork = { start: n, end: n, offset: 4, cutoff: 13, excluded: [2] }
+    assert.deepEqual(snapshotOrigin(mark, parent)?.context, { before: n ? '追问13有' : '首答中有', after: '。' })
+  }
+  parent.followups[12].a += '这里也有原句。'
+  assert.equal(snapshotOrigin(mark, parent)?.context, undefined)
+  mark.context = { before: '这里也有', after: '。' }
+  assert.deepEqual(snapshotOrigin(mark, parent)?.context, mark.context)
+  assert.equal(snapshotOrigin(mark, card('2')), undefined)
+  const pdf: Mark = { ...mark, kind: 'pdf', context: undefined, version: 'v', text: '跨 页', pages: [
+    { page: 1, offset: 2, length: 1, rects: [] }, { page: 2, offset: 0, length: 1, rects: [] },
+  ] }
+  const doc = { id: 'a', version: 'v', title: '论文', pages: [{ index: 0, text: '发生 跨' }, { index: 1, text: '页了。' }] }
+  assert.deepEqual(snapshotOrigin(pdf, undefined, doc)?.context, { before: '发生 ', after: '了。' })
+  assert.equal(snapshotOrigin(pdf, undefined, { ...doc, version: 'old' })?.context, undefined)
+  assert.equal(snapshotOrigin({ ...pdf, text: '错误' }, undefined, doc)?.context, undefined)
+})
+
+test('重复导入、刷新和切换零新增提炼，新增两级和追问按变更提炼，关窗后手写分支仍保留', async t => {
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/config') return Response.json({ mode: 'api', hasKey: true })
+    const { question } = JSON.parse(String(init.body))
+    requests.push(question)
+    return Response.json({ points: ['摘要' + question] })
+  })
+  const id = 'chat:demo'
+  const lib = useLibrary.getState
+  const nodes = () => lib().maps[0].nodes
+  const root = card('1')
+  useStore.setState({ conversationId: 'demo', cards: { '1': root }, cardSeq: 3 })
+  lib().importConversation('1')
+  lib().importConversation('1')
+  await tick()
+  lib().importConversation('1')
+  lib().setOpen(false)
+  lib().setOpen(true)
+  lib().select(id)
+  const stop = startKnowledgeSync()
+  t.after(stop)
+  await tick()
+  assert.deepEqual(requests, ['1'])
+  const child = { ...card('2', '1'), question: '多久？' }
+  const leaf = { ...card('3', '2'), question: '为什么？' }
+  const sync = (cards: Record<string, Card>) => useStore.setState(s => ({ cards, answerVersion: s.answerVersion + 1 }))
+  sync({ '1': root, '2': child, '3': leaf, '4': { ...card('4'), status: 'error' } })
+  await tick()
+  assert.deepEqual(requests, ['1', '多久？', '为什么？'])
+  lib().update(id, map => ({ ...map, nodes: map.nodes.map(n => n.id === '2'
+    ? { ...n, editedPoints: true, editedQuestion: true, points: '手写摘要', reviewQuestion: '手写问题' } : n) }))
+  const followups = [{ q: '追问', a: '补充' }, { q: '失败', a: '错误', failed: true }]
+  sync({ '1': root, '2': { ...child, followups }, '3': { ...leaf, followups } })
+  await tick()
+  sync({ '1': root })
+  lib().importConversation('1')
+  await tick()
+  assert.deepEqual(requests, ['1', '多久？', '为什么？', '为什么？'])
+  assert.equal(lib().maps.length, 1)
+  assert.deepEqual(nodes().map(n => n.parentId), [null, '1', '2'])
+  assert.equal(nodes()[1].points, '手写摘要')
+  assert.equal(nodes()[1].originalQuestion, '多久？')
+  assert.equal(nodes()[1].reviewQuestion, '手写问题')
+  assert.deepEqual(nodes()[1].followups, [followups[0]])
+  assert.deepEqual(JSON.parse(saved.get('wujie-wenda:knowledge-maps')!), JSON.parse(JSON.stringify(lib().maps)))
+})
+
+test('同编号跨文档隔离，单条重试不会重跑其它节点，删除再导入后拒收旧响应', async t => {
+  const lib = useLibrary.getState
+  const node = { id: '1', parentId: null, question: '问题', content: '正文', excerpt: '', followups: [], points: '' }
+  const a = { id: 'pdf:a', title: '甲', nodes: [node, { ...node, id: '2' }] }
+  const b = { id: 'pdf:b', title: '乙', nodes: [{ ...node, content: '其它' }] }
+  useLibrary.setState({ maps: [a, b] })
+  const pending: ((res: Response) => void)[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => url === '/api/config' ? Response.json({ mode: 'api' })
+    : new Promise<Response>(resolve => pending.push(resolve)))
+  const run = summarizeMap(a.id, { ids: ['1'] })
+  lib().select(b.id)
+  await tick()
+  pending[0](Response.json({ points: ['甲摘要'] }))
+  await run
+  assert.deepEqual(lib().maps[0].nodes.map(n => n.points), ['甲摘要', ''])
+  assert.equal(lib().maps[1], b)
+  const late = summarizeMap(a.id)
+  await tick()
+  lib().remove(a.id)
+  useLibrary.setState({ maps: [b, a] })
+  pending[1](Response.json({ points: ['旧响应'] }))
+  await late
+  assert.deepEqual(lib().maps, [b, a])
+})
+
+test('引用遇到空页、重复句、错误偏移或损坏的长度时不高亮', () => {
+  const ref = { docId: 'a', version: '1', id: 'E1', page: 1, offset: 1, length: 2, snippet: '原 句', before: '', after: '' }
+  assert.ok(matchesCitation('甲原句', ref))
+  assert.ok(matchesCitation('甲原句乙原句', { ...ref, before: '甲' }))
+  for (const text of ['', '原句', '甲原句乙原句', '甲原', '甲乙原句']) assert.equal(matchesCitation(text, ref), false)
+  for (const length of [-1, 0, 1, 2.1, 3, NaN]) assert.equal(matchesCitation('甲原句', { ...ref, length }), false)
+})
+
+test('API 和订阅提炼遇到超时或断流后，可单独重试并保留原回答，取消不回写', async t => {
+  const lib = useLibrary.getState
+  const node = { id: '1', parentId: null, question: '问', content: '完整回答', excerpt: '', followups: [], points: '' }
+  let mode = 'api'
+  let fault = ''
+  let signal: AbortSignal | null | undefined
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/config') return Response.json({ mode, hasKey: true })
+    signal = init.signal
+    assert.equal(JSON.parse(String(init.body)).expectedMode, mode)
+    if (fault === 'timeout') return Response.json({ error: '上游超时' }, { status: 504 })
+    if (fault === 'disconnect') return new Response('{"points":[')
+    if (fault === 'cancel') return new Promise<Response>((_, reject) => signal!.addEventListener('abort', () => reject(Error('cancel'))))
+    return Response.json({ points: ['成功'] })
+  })
+  for (mode of ['api', 'chatgpt']) {
+    const id = 'chat:' + mode
+    useLibrary.setState({ maps: [{ id, title: mode, nodes: [node, { ...node, id: '2' }] }] })
+    for (fault of ['timeout', 'disconnect', '']) {
+      await summarizeMap(id, { ids: ['1'] })
+      const [first, second] = lib().maps[0].nodes
+      assert.equal(first.points, fault ? '' : '成功')
+      assert.equal(first.content, node.content)
+      assert.equal(second.points, '')
+      assert.equal(!!useMapGeneration.getState().jobs[id].error, !!fault)
+    }
+    fault = 'cancel'
+    const task = summarizeMap(id)
+    await tick()
+    lib().remove(id)
+    await task
+    assert.ok(signal?.aborted)
+    assert.equal(lib().maps.length, 0)
+  }
 })

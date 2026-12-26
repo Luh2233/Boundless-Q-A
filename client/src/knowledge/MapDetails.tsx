@@ -1,19 +1,26 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Icon } from '../ui/Icon'
 import { listDocs } from '../api'
 import { Markdown } from '../cards/Markdown'
-import { knowledgeQuestion, useLibrary, type KnowledgeMap, type KnowledgeNode } from './library'
+import type { Source } from '../types'
+import { hasPendingSummary, summarizeMap, useMapGeneration, knowledgeQuestion, useLibrary, type KnowledgeMap, type KnowledgeNode } from './library'
 
-function Excerpt({ node, parent }: { node: KnowledgeNode; parent?: KnowledgeNode }) {
-  const text = node.excerpt
+function Excerpt({ node }: { node: KnowledgeNode }) {
+  const { excerpt: text, origin } = node
   if (!text) return null
-  const content = parent?.content || node.parentContent || ''
-  const at = content.indexOf(text)
-  const unique = at >= 0 && at === content.lastIndexOf(text)
-  const before = unique ? content.slice(0, at).split(/[。！？\n]/).at(-1)?.slice(-80) : ''
-  const after = unique ? content.slice(at + text.length).match(/^[^。！？\n]{0,80}[。！？]?/)?.[0] : ''
+  let label = '已保存的划线'
+  if (origin?.kind === 'pdf') {
+    const pages = origin.pages.map(item => item.page)
+    label = '论文中的划线' + (pages.length ? ' · 第 ' + pages.join('、') + ' 页' : '')
+  } else if (origin?.kind === 'card') {
+    const turn = (n: number) => n ? '第 ' + n + ' 轮追问' : '首答'
+    const { start, end } = origin
+    label = '上一级讲解中的划线'
+    if (start != null && end != null) label += ' · ' + turn(start) + (start === end ? '' : '至' + turn(end))
+  }
+  const { before, after } = origin?.context ?? {}
   return <>
-    <h4 className="map-origin">{node.parentId ? '上一级讲解中的划线' : '论文中的划线'}</h4>
+    <h4 className="map-origin">{label}</h4>
     <blockquote>{before}<mark>{text}</mark>{after}</blockquote>
   </>
 }
@@ -24,18 +31,29 @@ export function MapDetails({ map, node, show, onClose }: {
   show: (id: string) => void
   onClose: () => void
 }) {
-  const [missing,setMissing]=useState(false)
-  useEffect(()=>{
-    let live=true
-    if(map.id.startsWith('pdf:'))void listDocs().then(docs=>{
-      if(live)setMissing(!docs.some(d=>'pdf:'+d.id===map.id))
-    }).catch(()=>{})
-    return ()=>{live=false}
-  },[map.id])
+  const [version, setVersion] = useState<string | null>()
+  const [error, setError] = useState('')
+  const running = useMapGeneration(s => s.jobs[map.id]?.running)
+  useEffect(() => {
+    let live = true
+    if (map.id.startsWith('pdf:')) void listDocs().then(docs => {
+      if (live) setVersion(docs.find(d => 'pdf:' + d.id === map.id)?.version ?? null)
+    }).catch(() => { if (live) setError('暂时无法核对原文') })
+    const warn = (event: Event) => setError((event as CustomEvent<string>).detail)
+    window.addEventListener('wujie-library-warning', warn)
+    return () => { live = false; window.removeEventListener('wujie-library-warning', warn) }
+  }, [map.id])
+  const unavailable = useCallback((source: Source) => {
+    if ('pdf:' + source.docId !== map.id) return '来源文档不匹配'
+    if (version === null) return '原文已删除'
+    if (!version) return error || '正在核对原文'
+    if (version !== source.version) return '原文版本已变化'
+    if (!source.snippet?.trim() || !source.length) return '原文缺少可定位文本'
+  }, [map.id, version, error])
   const update = useLibrary(s => s.update)
-  const title = knowledgeQuestion(node, map.nodes.find(item => item.id === node.parentId))
   const [editing, setEditing] = useState(false)
   const parent = map.nodes.find(item => item.id === node.parentId)
+  const title = knowledgeQuestion(node, parent)
   const question = node.originalQuestion ?? (node.question === '这段文字是什么意思？' ? '' : node.question)
   const [menu, setMenu] = useState(false)
   return (
@@ -48,12 +66,17 @@ export function MapDetails({ map, node, show, onClose }: {
     }}>
       <div className="knowledge-section-head">
         <Icon name="book" />讲解详情
+        {(node.editedQuestion || node.editedPoints) && <small>已手动编辑</small>}
         <div className="map-options" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false)
         }}>
           <button aria-label="讲解选项" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" /></button>
           {menu && <div className="detail-menu">
             <button onClick={() => { setEditing(true); setMenu(false) }}>编辑问题和摘要</button>
+            {hasPendingSummary(node) && <button disabled={running} onClick={() => {
+              setMenu(false)
+              void summarizeMap(map.id, { ids: [node.id] })
+            }}>仅生成本条摘要</button>}
             {parent && <button onClick={() => show(parent.id)}>查看上一级讲解</button>}
           </div>}
         </div>
@@ -66,7 +89,8 @@ export function MapDetails({ map, node, show, onClose }: {
         const points = String(values.get('points') ?? '').trim()
         if (question && update(map.id, item => ({
           ...item, nodes: item.nodes.map(entry => entry.id === node.id
-            ? { ...entry, reviewQuestion: question, points, editedPoints: entry.editedPoints || points !== node.points } : entry),
+            ? { ...entry, reviewQuestion: question, editedQuestion: entry.editedQuestion || question !== title,
+              points, editedPoints: entry.editedPoints || points !== node.points } : entry),
         }))) setEditing(false)
       }}>
         <label htmlFor="map-edit-question">导图问题</label>
@@ -78,17 +102,18 @@ export function MapDetails({ map, node, show, onClose }: {
           <button className="ghost-btn" type="button" onClick={() => setEditing(false)}>取消</button>
         </div>
       </form> : <>
-        <Excerpt node={node} parent={parent} />
+        <Excerpt node={node} />
         {question && <><h4>你的提问</h4><h3>{question}</h3></>}
         <h4>完整讲解</h4>
-        {missing && <p className="map-status">原 PDF 已删除，保留讲解与引用摘录。</p>}
-        <Markdown unavailable={missing} report={node.report} source={node.content || '导入时尚无完整讲解。'} />
+        {error && <p className="map-status" role="status">{error}</p>}
+        {version === null && <p className="map-status">原 PDF 已删除，保留讲解与引用摘录。</p>}
+        <Markdown unavailable={unavailable} report={node.report} source={node.content || '导入时尚无完整讲解。'} />
         {!!node.followups.length && <div className="map-history">
           <h4>历史追问 <small>{node.followups.length} 条</small></h4>
           {node.followups.map((entry, index) => (
             <details key={index}>
               <summary>{entry.q}<Icon name="down" size={16} /></summary>
-              <Markdown unavailable={missing} report={entry.report} source={entry.a} />
+              <Markdown unavailable={unavailable} report={entry.report} source={entry.a} />
             </details>
           ))}
         </div>}

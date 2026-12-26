@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import type { Root, Element, ElementContent } from 'hast'
-import type { ContextReport } from '../types'
+import type { ContextReport, Source } from '../types'
 import { Citation } from './Citation'
 import { evidenceWarning } from './checkEvidence'
 import { answerFormatting } from './answerFormatting'
@@ -108,7 +108,7 @@ export const Markdown = memo(function Markdown({
 }: {
   source: string
   report?: ContextReport
-  unavailable?: boolean
+  unavailable?: (source: Source) => string | undefined
 }) {
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -130,7 +130,7 @@ export const Markdown = memo(function Markdown({
         const refs = String(node?.properties['data-refs'] || value).split(' ')
         const snippets = report?.sources.filter((s) => refs.includes(s.id)).map((s) => s.snippet) || []
         const warning = evidenceWarning(String(node?.properties['data-claim'] || ''), snippets)
-        return <Citation source={ref} warning={warning} unavailable={unavailable} />
+        return <Citation source={ref} warning={warning} unavailable={unavailable?.(ref)} />
       },
       a: ({ children, href, title }) => (
         <a href={href} title={title} target="_blank" rel="noreferrer">

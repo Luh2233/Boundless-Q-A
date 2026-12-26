@@ -22,9 +22,18 @@ export const PdfNode = memo(function PdfNode() {
   const reader = useRef<HTMLDivElement>(null)
   const [back,setBack]=useState<ReturnPoint|null>(null)
   useEffect(()=>{
-    const remember=(e:Event)=>setBack(old=>old??(e as CustomEvent<ReturnPoint>).detail)
+    const remember = (e: Event) => {
+      const point = (e as CustomEvent<ReturnPoint>).detail
+      setBack(old => point.library || !old ? point : old)
+    }
+    const reset = () => setBack(null)
+    window.addEventListener('wujie-library-open', reset)
     window.addEventListener('wujie-cite',remember)
-    return ()=>{window.removeEventListener('wujie-cite',remember); clearCitation()}
+    return () => {
+      window.removeEventListener('wujie-cite', remember)
+      window.removeEventListener('wujie-library-open', reset)
+      CSS.highlights?.delete('paper-source')
+    }
   },[doc?.id])
   const jumpedTo = useRef<{ page: number; scrollTop: number } | null>(null)
   const [currentPage, setCurrentPage] = useState(1)
@@ -194,7 +203,8 @@ export const PdfNode = memo(function PdfNode() {
             if(reader.current) reader.current.scrollTop=back.scroll
             useStore.getState().setViewport(back.view)
             setBack(null)
-          }}>返回原位</button>}
+            if (back.library) window.dispatchEvent(new Event('wujie-return-library'))
+          }}>{back.library ? '返回导图' : '返回原位'}</button>}
           <button type="button" aria-label="缩小 PDF" disabled={pdfNode.width <= 360} onClick={() => zoom(pdfNode.width / 1.2)}>−</button>
           <button type="button" aria-label="放大 PDF" disabled={pdfNode.width >= 1800} onClick={() => zoom(pdfNode.width * 1.2)}>+</button>
         </div>

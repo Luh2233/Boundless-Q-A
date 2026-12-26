@@ -284,7 +284,7 @@ async function listEntry(id, withHistory) {
     }));
     if (withHistory && !state.hasCards) return;
     const doc = await listingFields(docFile(id), d => ({
-      id: d.id, title: d.title, numPages: d.pages?.length || 0, updatedAt: d.updatedAt || 0,
+      id: d.id, title: d.title, version: d.version || String(d.updatedAt ?? 'draft'), numPages: d.pages?.length || 0, updatedAt: d.updatedAt || 0,
     }));
     return { ...doc, updatedAt: state?.savedAt || doc.updatedAt };
   } catch { /* 文件已删除、无历史或损坏，跳过这一项 */ }

@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { completedFollowups, readConversationSnapshot, useStore } from '../store.ts'
 import { getConfig, summarizeKnowledge } from '../api.ts'
-import type { Card, FollowUp, Mark } from '../types'
+import { snapshotOrigin, type Origin } from './origin.ts'
+import type { Card, DocMeta, FollowUp, Mark } from '../types'
 
 export interface KnowledgeNode {
   report?: Card['report']
@@ -9,6 +10,8 @@ export interface KnowledgeNode {
   parentId: string | null
   question: string
   originalQuestion?: string
+  origin?: Origin
+  editedQuestion?: boolean
   parentTitle?: string
   parentContent?: string
   reviewQuestion?: string
@@ -97,19 +100,23 @@ function sameMaterial(previous: KnowledgeNode, current: KnowledgeNode) {
     previous.followups.every(({ q, a }, index) => q === current.followups[index].q && a === current.followups[index].a)
 }
 
-function readNodes(cards: Card[], marks: Record<string, Mark>, previous: KnowledgeNode[]) {
+function readNodes(cards: Card[], marks: Record<string, Mark>, previous: KnowledgeNode[], doc?: DocMeta | null) {
   const existing = new Map(previous.map(node => [node.id, node]))
   const byId = new Map(cards.map(card => [card.id, card]))
   return cards.filter(card => card.status === 'done').map(card => {
     const old = existing.get(card.id)
-    const mark = card.sourceMarkId ? marks[card.sourceMarkId] : undefined
+    const source = card.sourceMarkId ? marks[card.sourceMarkId] : undefined
+    const mark = source && (!source.targetCardId || source.targetCardId === card.id) ? source : undefined
     const parent = card.parentId ? byId.get(card.parentId) : undefined
     const sameParent = old?.parentId === card.parentId
+    const excerpt = mark?.text ?? (card.sourceMarkId ? old?.excerpt ?? card.sourceText : '')
+    const savedOrigin = sameParent && old?.excerpt === excerpt ? old.origin : undefined
     const node: KnowledgeNode = {
       id: card.id, parentId: card.parentId,
       question: card.question || (card.sourceMarkId ? '这段文字是什么意思？' : card.sourceText) || card.title,
       originalQuestion: card.question ?? (card.sourceMarkId ? '' : card.sourceText),
-      excerpt: mark?.text ?? (card.sourceMarkId ? card.sourceText : ''),
+      excerpt,
+      origin: savedOrigin ?? (mark ? snapshotOrigin(mark, parent, doc) : undefined),
       parentTitle: parent?.title ?? (sameParent ? old?.parentTitle : undefined),
       parentContent: parent?.content.slice(0, 4500) ?? (sameParent ? old?.parentContent : undefined),
       content: card.content,
@@ -119,20 +126,25 @@ function readNodes(cards: Card[], marks: Record<string, Mark>, previous: Knowled
     }
     if (old) {
       const unchanged = sameMaterial(old, node)
-      if (unchanged && sameParent && old.originalQuestion === node.originalQuestion &&
+      if (unchanged && sameParent && old.origin === node.origin && old.report === node.report &&
+          old.followups.every((f, i) => f.report === node.followups[i].report) &&
+          old.originalQuestion === node.originalQuestion &&
           old.parentTitle === node.parentTitle && old.parentContent === node.parentContent) return old
       if (unchanged || old.editedPoints) {
         node.points = old.points
         node.editedPoints = old.editedPoints
       }
-      if (old.question === node.question && old.excerpt === node.excerpt) node.reviewQuestion = old.reviewQuestion
+      if (old.editedQuestion || (old.question === node.question && old.excerpt === node.excerpt)) {
+        node.reviewQuestion = old.reviewQuestion
+        node.editedQuestion = old.editedQuestion
+      }
     }
     return node
   })
 }
 
-function syncMap(map: KnowledgeMap, cards: Card[], marks: Record<string, Mark>) {
-  const next = new Map(readNodes(cards, marks, map.nodes).map(node => [node.id, node]))
+function syncMap(map: KnowledgeMap, cards: Card[], marks: Record<string, Mark>, doc?: DocMeta | null) {
+  const next = new Map(readNodes(cards, marks, map.nodes, doc).map(node => [node.id, node]))
   // Closing a window on the canvas leaves its saved review material in the library.
   const nodes = map.nodes.map(node => {
     const updated = next.get(node.id)
@@ -157,12 +169,8 @@ export const useLibrary = create<Library>((set, get) => ({
     const { current, maps } = get()
     const selected = open ? current ?? maps[0]?.id ?? null : current
     set({ open, current: selected })
-    if (open && selected) void summarizeMap(selected, { automatic: true })
   },
-  select: current => {
-    set({ current })
-    void summarizeMap(current, { automatic: true })
-  },
+  select: current => set({ current }),
   importConversation: focusId => {
     const state = useStore.getState()
     const card = state.cards[focusId]
@@ -174,12 +182,13 @@ export const useLibrary = create<Library>((set, get) => ({
     }
     const id = activeKnowledgeMapId()
     const previous = get().maps.find(map => map.id === id)
-    const nodes = readNodes(cards, state.marks, previous?.nodes ?? [])
+    const { nodes } = syncMap(previous ?? { id, title: '', nodes: [] }, cards, state.marks, state.doc)
     const title = state.doc?.title || state.conversations.find(item => item.id === state.conversationId)?.title ||
       nodes.find(node => !node.parentId)?.question || card.title
     if (!save([{ id, title, nodes, focusId }, ...get().maps.filter(map => map.id !== id)])) return
     set({ open: true, current: id })
-    void summarizeMap(id, { replace: true })
+    if (!previous) void summarizeMap(id)
+    else summarizeChanges(previous, nodes, false)
   },
   update: (id, change) => {
     const maps = get().maps
@@ -187,7 +196,16 @@ export const useLibrary = create<Library>((set, get) => ({
   },
   remove: id => {
     const maps = get().maps.filter(map => map.id !== id)
-    if (save(maps)) set({ current: maps[0]?.id ?? null })
+    if (save(maps)) {
+      activeJobs.get(id)?.controller.abort()
+      activeJobs.delete(id)
+      useMapGeneration.setState(({ jobs }) => {
+        const next = { ...jobs }
+        delete next[id]
+        return { jobs: next }
+      })
+      set({ current: maps[0]?.id ?? null })
+    }
   },
 }))
 
@@ -219,9 +237,9 @@ export function startKnowledgeSync() {
 
     // Re-importing a deleted PDF reuses its digest, but the old map still owns its node IDs.
     if (switched) reserveNodeIds(map)
-    const updated = syncMap(map, Object.values(state.cards), state.marks)
-    if (updated !== map && library.update(id, () => updated) && library.open && library.current === id) {
-      void summarizeMap(id, { automatic: true })
+    const updated = syncMap(map, Object.values(state.cards), state.marks, state.doc)
+    if (updated !== map && library.update(id, () => updated) && !switched) {
+      summarizeChanges(map, updated.nodes, true)
     }
   })
 }
@@ -235,7 +253,14 @@ interface Job {
 }
 
 export const useMapGeneration = create<{ jobs: Record<string, Job> }>(() => ({ jobs: {} }))
-const activeJobs = new Map<string, AbortController>()
+const activeJobs = new Map<string, { controller: AbortController; targets: Map<string, boolean> }>()
+
+function summarizeChanges(map: KnowledgeMap, nodes: KnowledgeNode[], automatic: boolean) {
+  // syncMap keeps saved nodes in place and appends new branches.
+  const changed = nodes.filter((node, i) => hasPendingSummary(node) &&
+    (!map.nodes[i] || !sameMaterial(map.nodes[i], node)))
+  if (changed.length) void summarizeMap(map.id, { automatic, ids: changed.map(node => node.id) })
+}
 
 const plainQuestion = (question: string) => question.trim().replace(/^#{1,6}\s+/, '').trim()
 
@@ -255,31 +280,31 @@ export function hasPendingSummary(node: KnowledgeNode) {
   return !node.points.trim() && !node.editedPoints && !!node.content.trim()
 }
 
-export async function summarizeMap(id: string, { replace = false, automatic = false } = {}) {
-  let config: Awaited<ReturnType<typeof getConfig>> | null = null
-  if (automatic) {
-    const map = useLibrary.getState().maps.find(item => item.id === id)
-    if (activeJobs.has(id) || !map?.nodes.some(hasPendingSummary)) return
-    config = await getConfig().catch(() => null)
-    if (config?.mode !== 'api' || !config.hasKey) return
-  }
+export async function summarizeMap(id: string, { automatic = false, ids }: { automatic?: boolean; ids?: string[] } = {}) {
   const map = useLibrary.getState().maps.find(item => item.id === id)
-  if (!map || (!replace && activeJobs.has(id))) return
-  activeJobs.get(id)?.abort()
-  const total = map.nodes.filter(hasPendingSummary).length
-  if (!total && !activeJobs.has(id)) return
+  if (!map) return
+  const active = activeJobs.get(id)
+  // A manual batch cannot authorize later automatic additions in subscription mode.
+  const targets = active?.targets ?? new Map<string, boolean>()
+  for (const target of ids ?? map.nodes.filter(hasPendingSummary).map(node => node.id)) {
+    targets.set(target, automatic)
+  }
+  if (active) return
+  const needed = (node: KnowledgeNode) => targets.has(node.id) && hasPendingSummary(node)
+  const total = map.nodes.filter(needed).length
+  if (!total) return
   const controller = new AbortController()
-  activeJobs.set(id, controller)
+  activeJobs.set(id, { controller, targets })
   const job: Job = { running: true, total, finished: 0 }
   const publish = () => useMapGeneration.setState(state => ({ jobs: { ...state.jobs, [id]: { ...job } } }))
   try {
-    if (!total) return
     publish()
-    const { mode } = config ?? await getConfig()
+    const { mode, hasKey } = await getConfig()
+    const allowAuto = mode === 'api' && hasKey
     while (!controller.signal.aborted) {
       const current = useLibrary.getState().maps.find(item => item.id === id)
       if (!current) break
-      const pending = current.nodes.filter(hasPendingSummary)
+      const pending = current.nodes.filter(node => needed(node) && (allowAuto || !targets.get(node.id)))
       const node = pending[0]
       if (!node) break
       job.total = job.finished + pending.length
@@ -291,7 +316,7 @@ export async function summarizeMap(id: string, { replace = false, automatic = fa
         ...node, question, parentTitle: node.parentTitle || parent?.question,
         parentContent: node.parentContent || parent?.content,
         rewriteQuestion: !node.reviewQuestion && question === plainQuestion(node.question),
-        questionOnly: false, automatic, expectedMode: mode, purpose: 'mindmap',
+        questionOnly: false, automatic: targets.get(node.id), expectedMode: mode, purpose: 'mindmap',
       }, controller.signal)
       if (controller.signal.aborted) return
       const latest = useLibrary.getState().maps.find(item => item.id === id)?.nodes.find(item => item.id === node.id)
@@ -310,7 +335,7 @@ export async function summarizeMap(id: string, { replace = false, automatic = fa
   } catch (error) {
     job.error = (error as Error).message
   } finally {
-    if (activeJobs.get(id) === controller) {
+    if (activeJobs.get(id)?.controller === controller) {
       activeJobs.delete(id)
       job.running = false
       publish()

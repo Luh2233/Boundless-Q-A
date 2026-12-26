@@ -1,3 +1,5 @@
+import { sentence } from '../knowledge/origin.ts'
+
 // DOM 文本范围 → <mark> 标注 的封装与按文本重定位（刷新后恢复）
 
 // Use the same text coordinates when creating and restoring a fork. Browser
@@ -10,6 +12,20 @@ export function answerText(range: Range, visible?: string) {
   copy.querySelectorAll('button').forEach(el => el.remove())
   const text = copy.textContent ?? ''
   return visible && norm(visible) === norm(text) ? visible : text
+}
+
+// Capture the actual paragraph before wrapping splits its text nodes, even for repeated phrases.
+export function captureSentence(range: Range, text: string) {
+  const block = (node: Node) => (node instanceof Element ? node : node.parentElement)
+    ?.closest('.md p, .md li, .md td, .md th, .md h1, .md h2, .md h3, .md')
+  const start = block(range.startContainer), end = block(range.endContainer)
+  if (!start || !end || norm(answerText(range)) !== norm(text)) return
+  const before = range.cloneRange(), after = range.cloneRange()
+  before.selectNodeContents(start)
+  before.setEnd(range.startContainer, range.startOffset)
+  after.selectNodeContents(end)
+  after.setStart(range.endContainer, range.endOffset)
+  return sentence(answerText(before), answerText(after))
 }
 
 /** 在拆分节点之前记录偏移，避免 DOM 变动改变选区边界。 */

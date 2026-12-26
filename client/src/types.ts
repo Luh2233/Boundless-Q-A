@@ -25,6 +25,8 @@ export interface Mark {
   pages?: PdfMarkPage[]
   /** card 标注：标注所在的卡片 */
   ownerCardId?: string
+  version?: string
+  context?: { before: string; after: string }
   /** 轮次只追加，首答为 0，后续以原始序号标识（失败也占位）。 */
   fork?: { start: number; end: number; offset: number; cutoff: number; excluded: number[] }
   text: string

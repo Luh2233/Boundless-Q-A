@@ -10,12 +10,13 @@ export function Citation({
 }: {
   source: Source
   warning: string
-  unavailable?: boolean
+  unavailable?: string
 }) {
   const id = useId()
   const anchor = useRef<HTMLButtonElement>(null)
   const preview = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState<HTMLElement | null>(null)
+  const show = () => setOpen(anchor.current?.closest('dialog') ?? document.body)
   const timer = useRef<number | undefined>(undefined)
 
   function cancel() {
@@ -23,7 +24,7 @@ export function Citation({
   }
   function close() {
     cancel()
-    setOpen(false)
+    setOpen(null)
   }
   useEffect(() => cancel, [])
   useLayoutEffect(() => {
@@ -68,24 +69,25 @@ export function Citation({
         ref={anchor}
         className="paper-cite"
         data-caution={warning ? true : undefined}
-        aria-label={label + (warning ? '，请核对引用' : '') + (unavailable ? '，原文已删除' : '')}
+        aria-label={label + (warning ? '，请核对引用' : '') + (unavailable ? '，' + unavailable : '')}
         aria-describedby={open ? id : undefined}
-        aria-disabled={unavailable || undefined}
+        aria-disabled={!!unavailable || undefined}
         onPointerEnter={(e) => {
           if (e.buttons || e.pointerType === 'touch' || document.getSelection()?.isCollapsed === false) return
           cancel()
           timer.current = window.setTimeout(() => {
-            if (document.getSelection()?.isCollapsed !== false) setOpen(true)
+            if (document.getSelection()?.isCollapsed !== false) show()
           }, 230)
         }}
         onPointerLeave={close}
         onBlur={close}
         onFocus={(e) => {
-          if (e.currentTarget.matches(':focus-visible')) setOpen(true)
+          if (e.currentTarget.matches(':focus-visible')) show()
         }}
         onClick={() => {
+          if (unavailable) return show()
           close()
-          if (!unavailable) void locateCitation(source)
+          void locateCitation(source)
         }}
       >
         {label}
@@ -108,7 +110,7 @@ export function Citation({
         createPortal(
           <div className="citation-preview" role="tooltip" id={id} ref={preview}>
             <b>
-              {label} · {unavailable ? '原文已删除，保留摘录' : '原文摘录'}
+              {label} · {unavailable ? unavailable + '，保留摘录' : '原文摘录'}
             </b>
             <p>
               {source.snippet}
@@ -116,7 +118,7 @@ export function Citation({
             </p>
             {warning && <div>{warning}</div>}
           </div>,
-          document.body,
+          open,
         )}
     </>
   )

@@ -9,6 +9,7 @@ import type { AnchorRect } from './marks/pdfSelection.ts'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import { assemble, excerpt } from './context/assemble.ts'
 import { captureFork } from './context/path.ts'
+import { captureSentence } from './marks/wrapRange.ts'
 import { cancelCompression, compress } from './context/memory.ts'
 
 /* pdf.js 的文档代理放在模块级（不可序列化，不入 store） */
@@ -726,16 +727,17 @@ export const useStore = create<Store>((set, get) => ({
       set(s => ({
         marks: {
           ...s.marks,
-          [markId]: { id: markId, kind: 'pdf', pages: built.pages, text, depth, targetCardId: null, createdAt: Date.now(), v2: true },
+          [markId]: { id: markId, kind: 'pdf', version: st.doc?.version, pages: built.pages, text, depth, targetCardId: null, createdAt: Date.now(), v2: true },
         },
       }))
       anchorScreenRect = built.anchor
     } else {
       const fork = captureFork(st.cards[owner.cardId], range)
+      const context = captureSentence(range, text)
       const wrapped = wrapRangeWithMark(range, markId, depth)
       if (!wrapped) return
       set(s => ({
-        marks: { ...s.marks, [markId]: { id: markId, kind: 'card', ownerCardId: owner.cardId, fork, text, depth, targetCardId: null, createdAt: Date.now(), applied: true } },
+        marks: { ...s.marks, [markId]: { id: markId, kind: 'card', ownerCardId: owner.cardId, fork, context, text, depth, targetCardId: null, createdAt: Date.now(), applied: true } },
       }))
       anchorScreenRect = wrapped.getBoundingClientRect()
     }
