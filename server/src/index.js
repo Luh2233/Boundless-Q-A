@@ -1,4 +1,5 @@
 import express from 'express';
+import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { budgetFor, measure } from './context.js';
 import { planReading, runReading } from './reading.js';
@@ -245,8 +246,7 @@ app.use('/api/chatgpt', (req, res, next) => {
 app.get('/api/chatgpt/status', route(async (req, res) => res.json(await chatgptStatus())));
 app.get('/api/chatgpt/models', route(async (req, res) => res.json(await chatgptModels({ refresh: req.query.refresh === '1' }))));
 app.post('/api/chatgpt/login', route(async (req, res) => {
-  const port = ['127.0.0.1:5173', 'localhost:5173'].includes(req.get('host')) ? 5173 : req.socket.localPort;
-  res.json(await startChatGPTLogin(port, {
+  res.json(await startChatGPTLogin(req.socket.localPort, {
     consent: req.body?.consent === true, newAccount: req.body?.newAccount === true,
   }));
 }));
@@ -533,7 +533,11 @@ app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' })
 
 /* ---------------- 静态托管（生产模式） ---------------- */
 
-if (store.distExists()) {
+const server = createServer(app);
+if (process.env.npm_lifecycle_event === 'dev') {
+  const { attachClient } = await import('../../client/dev-server.mjs');
+  await attachClient(app, server);
+} else if (store.distExists()) {
   app.use(express.static(store.staticDir()));
   app.get(/^(?!\/api).*/, (req, res) => res.sendFile(`${store.staticDir()}/index.html`));
 }
@@ -544,6 +548,6 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: failMessage(err) });
 });
 
-app.listen(PORT, HOST, () => {
+server.listen(PORT, HOST, () => {
   console.log(`[无界问答] 服务已启动: http://${HOST}:${PORT}`);
 });

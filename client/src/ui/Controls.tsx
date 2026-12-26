@@ -39,7 +39,7 @@ export function HelpOverlay() {
         <table className="help-table">
           <tbody>
             <tr><td>直接提问</td><td>在问答画布输入问题，每个回答都会打开一个小窗。</td></tr>
-            <tr><td>历史记录</td><td>普通对话和知识库保存在当前浏览器中，与 {location.host} 绑定。换主机名或端口后，请回到原网址查找。PDF 和文档讲解保存在后端。</td></tr>
+            <tr><td>历史记录</td><td>普通对话和知识库保存在当前浏览器的 {location.host}。开发和日常使用共用同一入口。旧版 5173 记录可通过 npm run migrate 合并。PDF 和文档讲解保存在后端。</td></tr>
             <tr><td>关闭小窗</td><td>点标题栏「×」，该小窗及由它派生的所有小窗会一起关闭。</td></tr>
             <tr><td>划选文字</td><td>在论文或讲解卡片中划选文字，输入你的问题，生成相连的讲解小窗</td></tr>
             <tr><td>讲解的讲解</td><td>讲解卡片里的文字同样可以划选，一层层拆下去</td></tr>

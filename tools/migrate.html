@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>无界问答 · 合并历史记录</title>
+<style>
+  body { color:#24392e; background:#f7f7f2; font:16px/1.8 system-ui; max-width:670px; margin:10vh auto; padding:20px }
+  h1 { font:600 29px/1.5 serif }
+  p { color:#516259 }
+  button { background:#305e49; color:white; border:none; border-radius:8px; padding:12px 20px; font:inherit; cursor:pointer }
+  button:disabled { opacity:.6; cursor:default }
+  #report { white-space:pre-wrap; overflow-wrap:anywhere; padding-block:12px }
+</style>
+<main>
+  <p>无界问答　/　历史记录</p>
+  <h1>把 5173 的记录合并到 8787</h1>
+  <p>请先关闭其他无界问答页面。工具会将两边的对话、标注与知识库备份到本机用户目录，再展示合并结果。不会删除旧记录，也不会请求模型。</p>
+  <div id="report" role="status"></div>
+  <button id="prepare">备份并预览</button>
+  <button id="apply" hidden>确认合并到 8787</button>
+</main>
+<script type="module" src="/migration-ui.mjs"></script>
+</html>

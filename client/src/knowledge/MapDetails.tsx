@@ -32,25 +32,26 @@ export function MapDetails({ map, node, show, onClose, onRemove }: {
   onClose: () => void
   onRemove: (node: KnowledgeNode) => void
 }) {
+  const sourceId = map.sourceMapId ?? map.id
   const [version, setVersion] = useState<string | null>()
   const [error, setError] = useState('')
   const running = useMapGeneration(s => s.jobs[map.id]?.running)
   useEffect(() => {
     let live = true
-    if (map.id.startsWith('pdf:')) void listDocs().then(docs => {
-      if (live) setVersion(docs.find(d => 'pdf:' + d.id === map.id)?.version ?? null)
+    if (sourceId.startsWith('pdf:')) void listDocs().then(docs => {
+      if (live) setVersion(docs.find(d => 'pdf:' + d.id === sourceId)?.version ?? null)
     }).catch(() => { if (live) setError('暂时无法核对原文') })
     const warn = (event: Event) => setError((event as CustomEvent<string>).detail)
     window.addEventListener('wujie-library-warning', warn)
     return () => { live = false; window.removeEventListener('wujie-library-warning', warn) }
-  }, [map.id])
+  }, [sourceId])
   const unavailable = useCallback((source: Source) => {
-    if ('pdf:' + source.docId !== map.id) return '来源文档不匹配'
+    if ('pdf:' + source.docId !== sourceId) return '来源文档不匹配'
     if (version === null) return '原文已删除'
     if (!version) return error || '正在核对原文'
     if (version !== source.version) return '原文版本已变化'
     if (!source.snippet?.trim() || !source.length) return '原文缺少可定位文本'
-  }, [map.id, version, error])
+  }, [sourceId, version, error])
   const update = useLibrary(s => s.update)
   const [editing, setEditing] = useState(false)
   const parent = map.nodes.find(item => item.id === node.parentId)

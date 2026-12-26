@@ -4,11 +4,11 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "cd .. && npm run dev",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test": "node --test",
-    "preview": "vite preview"
+    "preview": "cd .. && npm start"
   },
   "dependencies": {
     "katex": "^0.19.1",
