@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { branchDepths } from '../branches.ts'
 import { completedFollowups, readConversationSnapshot, useStore } from '../store.ts'
 import { getConfig, summarizeKnowledge } from '../api.ts'
 import { snapshotOrigin, type Origin } from './origin.ts'
@@ -27,6 +28,8 @@ export interface KnowledgeMap {
   title: string
   nodes: KnowledgeNode[]
   focusId?: string
+  /** Only IDs are kept so canvas sync can't recreate a deleted branch. */
+  excludedIds?: string[]
 }
 
 interface LegacyTopic {
@@ -78,7 +81,8 @@ interface Library {
   select: (id: string) => void
   importConversation: (focusId: string) => void
   update: (id: string, change: (map: KnowledgeMap) => KnowledgeMap) => boolean
-  remove: (id: string) => void
+  remove: (id: string) => boolean
+  removeBranch: (id: string, root: string) => boolean
 }
 
 function save(maps: KnowledgeMap[]) {
@@ -144,6 +148,10 @@ function readNodes(cards: Card[], marks: Record<string, Mark>, previous: Knowled
 }
 
 function syncMap(map: KnowledgeMap, cards: Card[], marks: Record<string, Mark>, doc?: DocMeta | null) {
+  if (map.excludedIds?.length) {
+    const excluded = branchDepths(cards, map.excludedIds)
+    cards = cards.filter(card => !excluded.has(card.id))
+  }
   const next = new Map(readNodes(cards, marks, map.nodes, doc).map(node => [node.id, node]))
   // Closing a window on the canvas leaves its saved review material in the library.
   const nodes = map.nodes.map(node => {
@@ -182,10 +190,12 @@ export const useLibrary = create<Library>((set, get) => ({
     }
     const id = activeKnowledgeMapId()
     const previous = get().maps.find(map => map.id === id)
-    const { nodes } = syncMap(previous ?? { id, title: '', nodes: [] }, cards, state.marks, state.doc)
+    const synced = syncMap(previous ?? { id, title: '', nodes: [] }, cards, state.marks, state.doc)
+    const { nodes } = synced
     const title = state.doc?.title || state.conversations.find(item => item.id === state.conversationId)?.title ||
       nodes.find(node => !node.parentId)?.question || card.title
-    if (!save([{ id, title, nodes, focusId }, ...get().maps.filter(map => map.id !== id)])) return
+    const updated = { ...synced, title, focusId: nodes.some(n => n.id === focusId) ? focusId : synced.focusId }
+    if (!save([updated, ...get().maps.filter(map => map.id !== id)])) return
     set({ open: true, current: id })
     if (!previous) void summarizeMap(id)
     else summarizeChanges(previous, nodes, false)
@@ -194,24 +204,37 @@ export const useLibrary = create<Library>((set, get) => ({
     const maps = get().maps
     return maps.some(map => map.id === id) && save(maps.map(map => map.id === id ? change(map) : map))
   },
+  removeBranch: (id, root) => {
+    const map = get().maps.find(item => item.id === id)
+    if (!map?.nodes.some(node => node.id === root)) return false
+    const branch = branchDepths(map.nodes, [root])
+    const nodes = map.nodes.filter(node => !branch.has(node.id))
+    if (!nodes.length) return get().remove(id)
+    const excludedIds = [...(map.excludedIds ?? []), ...branch.keys()]
+    const focusId = map.focusId && branch.has(map.focusId) ? undefined : map.focusId
+    if (!get().update(id, current => ({ ...current, nodes, excludedIds, focusId }))) return false
+    const job = activeJobs.get(id)
+    for (const key of branch.keys()) job?.targets.delete(key)
+    if (!nodes.some(hasPendingSummary) || (job && !nodes.some(node => job.targets.has(node.id) && hasPendingSummary(node)))) {
+      clearGeneration(id)
+    }
+    return true
+  },
   remove: id => {
     const maps = get().maps.filter(map => map.id !== id)
     if (save(maps)) {
-      activeJobs.get(id)?.controller.abort()
-      activeJobs.delete(id)
-      useMapGeneration.setState(({ jobs }) => {
-        const next = { ...jobs }
-        delete next[id]
-        return { jobs: next }
-      })
-      set({ current: maps[0]?.id ?? null })
+      clearGeneration(id)
+      if (get().current === id) set({ current: maps[0]?.id ?? null })
+      return true
     }
+    return false
   },
 }))
 
 function reserveNodeIds(map: KnowledgeMap) {
   const { cardSeq } = useStore.getState()
-  const next = map.nodes.reduce((max, { id }) => Number.isSafeInteger(+id) ? Math.max(max, +id) : max, cardSeq)
+  const ids = map.nodes.map(node => node.id).concat(map.excludedIds ?? [])
+  const next = ids.reduce((max, id) => Number.isSafeInteger(+id) ? Math.max(max, +id) : max, cardSeq)
   if (next > cardSeq) useStore.setState({ cardSeq: next })
 }
 
@@ -254,6 +277,16 @@ interface Job {
 
 export const useMapGeneration = create<{ jobs: Record<string, Job> }>(() => ({ jobs: {} }))
 const activeJobs = new Map<string, { controller: AbortController; targets: Map<string, boolean> }>()
+
+function clearGeneration(id: string) {
+  activeJobs.get(id)?.controller.abort()
+  activeJobs.delete(id)
+  useMapGeneration.setState(({ jobs }) => {
+    const next = { ...jobs }
+    delete next[id]
+    return { jobs: next }
+  })
+}
 
 function summarizeChanges(map: KnowledgeMap, nodes: KnowledgeNode[], automatic: boolean) {
   // syncMap keeps saved nodes in place and appends new branches.
@@ -312,13 +345,18 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
       publish()
       const parent = current.nodes.find(item => item.id === node.parentId)
       const question = knowledgeQuestion(node, parent)
-      const { points, reviewQuestion } = await summarizeKnowledge({
+      const result = await summarizeKnowledge({
         ...node, question, parentTitle: node.parentTitle || parent?.question,
         parentContent: node.parentContent || parent?.content,
         rewriteQuestion: !node.reviewQuestion && question === plainQuestion(node.question),
         questionOnly: false, automatic: targets.get(node.id), expectedMode: mode, purpose: 'mindmap',
-      }, controller.signal)
+      }, controller.signal).catch(error => {
+        if (targets.has(node.id)) throw error
+        return null
+      })
       if (controller.signal.aborted) return
+      if (!result || !targets.has(node.id)) continue
+      const { points, reviewQuestion } = result
       const latest = useLibrary.getState().maps.find(item => item.id === id)?.nodes.find(item => item.id === node.id)
       if (!latest || !hasPendingSummary(latest) || !sameMaterial(latest, node) ||
           latest.reviewQuestion !== node.reviewQuestion || latest.parentContent !== node.parentContent ||
@@ -333,7 +371,7 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
       job.finished++
     }
   } catch (error) {
-    job.error = (error as Error).message
+    if (!controller.signal.aborted && (!job.nodeId || targets.has(job.nodeId))) job.error = (error as Error).message
   } finally {
     if (activeJobs.get(id)?.controller === controller) {
       activeJobs.delete(id)

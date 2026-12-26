@@ -14,6 +14,7 @@ const paths = {
   plus: 'M5 12h14M12 5v14',
   locate: 'M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   close: 'M6 6l12 12M18 6 6 18',
+  trash: 'M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7',
   branch: 'M3 9h6v6H3ZM15 3h6v6h-6Zm0 12h6v6h-6ZM9 12h3m3-6h-3v12h3',
 }
 

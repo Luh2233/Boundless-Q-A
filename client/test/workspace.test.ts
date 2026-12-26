@@ -380,3 +380,62 @@ test('API 和订阅提炼遇到超时或断流后，可单独重试并保留原�
     assert.equal(lib().maps.length, 0)
   }
 })
+
+test('知识库删除只作用于所选分支，重载、手动导入及原卡片新增子节点均不会恢复它', async t => {
+  const id = 'chat:original'
+  const lib = useLibrary.getState
+  const cards = [card('1'), card('2', '1'), card('3', '2'), card('4')]
+  const nodes = cards.map(c => ({ id: c.id, parentId: c.parentId, question: c.id, content: c.content,
+    excerpt: '', points: '摘要', followups: [] }))
+  const other = { id: 'pdf:other', title: '另一张图', nodes }
+  useStore.setState({ conversationId: 'original', cards: Object.fromEntries(cards.map(c => [c.id, c])) })
+  useLibrary.setState({ current: id, maps: [{ id, title: '原图', nodes, focusId: '3' }, other] })
+  const ids = () => lib().maps[0].nodes.map(n => n.id)
+  assert.equal(lib().removeBranch(id, 'missing'), false)
+  assert.ok(lib().removeBranch(id, '2'))
+  assert.deepEqual(ids(), ['1', '4'])
+  assert.equal(lib().maps[0].focusId, undefined)
+  assert.equal(lib().maps[1], other)
+  assert.deepEqual(Object.values(store().cards), cards)
+  saved.set('wujie-wenda:question-canvas', JSON.stringify({ cards, marks: [] }))
+  useLibrary.setState({ maps: JSON.parse(saved.get('wujie-wenda:knowledge-maps')!) })
+  const stop = startKnowledgeSync()
+  t.after(stop)
+  assert.deepEqual(ids(), ['1', '4'])
+  lib().importConversation('1')
+  assert.deepEqual(ids(), ['1', '4'])
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ mode: 'chatgpt' }))
+  useStore.setState(s => ({ cards: { ...s.cards, '5': card('5', '3'), '6': card('6', '1') },
+    answerVersion: s.answerVersion + 1 }))
+  await tick()
+  assert.deepEqual(ids(), ['1', '4', '6'])
+  lib().removeBranch(id, '1')
+  lib().removeBranch(id, '4')
+  assert.equal(lib().current, other.id)
+  assert.deepEqual(lib().maps, [other])
+  assert.equal(Object.keys(store().cards).length, 6)
+})
+
+test('提炼中的分支被删除后，迟到响应和失败都不影响其他节点', async t => {
+  const lib = useLibrary.getState
+  const id = 'chat:running'
+  let fail = false
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/config') return Response.json({ mode: 'api', hasKey: true })
+    const { question } = JSON.parse(String(init.body))
+    if (question === '今天周几') {
+      lib().removeBranch(id, '1')
+      if (fail) throw Error('断流')
+    }
+    return Response.json({ points: [question] })
+  })
+  for (fail of [false, true]) {
+    const nodes = ['今天周几', '如何开发 Agent'].map((question, i) => ({
+      id: String(i + 1), parentId: null, question, content: '回答', excerpt: '', points: '', followups: [],
+    }))
+    useLibrary.setState({ current: id, maps: [{ id, title: '原图', nodes }] })
+    await summarizeMap(id)
+    assert.deepEqual(lib().maps[0].nodes.map(n => n.points), ['如何开发 Agent'])
+    assert.equal(useMapGeneration.getState().jobs[id].error, undefined)
+  }
+})

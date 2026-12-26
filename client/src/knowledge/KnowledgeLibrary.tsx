@@ -2,17 +2,19 @@ import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type Point
 import { Icon } from '../ui/Icon'
 import { MapDetails } from './MapDetails'
 import { zoomAround } from '../geom'
+import { branchDepths } from '../branches'
 import type { Viewport } from '../types'
 import { hasPendingSummary, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
 import type { KnowledgeMap, KnowledgeNode } from './library'
 
-const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, selected, show }: {
+const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, selected, show, onRemove }: {
   node: KnowledgeNode
   parent?: KnowledgeNode
   branchesByParent: Map<string | null, KnowledgeNode[]>
   generationNode?: string
   selected: string | null
   show: (id: string) => void
+  onRemove: (node: KnowledgeNode) => void
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const branches = branchesByParent.get(node.id) ?? []
@@ -32,6 +34,8 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
             {generationNode === node.id ? '正在总结…' : node.content.trim() ? '待生成摘要' : '暂无讲解'}
           </span>}
         </button>
+        <button className="map-delete" title="从知识库删除此分支" aria-label={`删除分支：${question}`}
+          onClick={() => onRemove(node)}><Icon name="trash" size={15} /></button>
         {branches.length > 0 && <button className="map-toggle"
           aria-expanded={!collapsed} aria-label={collapsed ? '展开追问分支' : '折叠追问分支'}
           onClick={event => {
@@ -41,7 +45,7 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
       </div>
       {!collapsed && branches.length > 0 && (
         <ul className="map-children">{branches.map(child => <MapBranch key={child.id} node={child} parent={node}
-          branchesByParent={branchesByParent} generationNode={generationNode} selected={selected} show={show} />)}</ul>
+          branchesByParent={branchesByParent} generationNode={generationNode} selected={selected} show={show} onRemove={onRemove} />)}</ul>
       )}
     </li>
   )
@@ -78,6 +82,15 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
     previousView.current = null
     setSelected(null)
     viewport.current?.focus({ preventScroll: true })
+  }
+  const removeBranch = (root: KnowledgeNode) => {
+    const branch = branchDepths(map.nodes, [root.id])
+    const title = knowledgeQuestion(root, map.nodes.find(item => item.id === root.parentId))
+    const scope = branch.size > 1 ? `及其 ${branch.size - 1} 个子节点` : ''
+    const last = branch.size === map.nodes.length ? '这将一并删除整张导图。' : '后续同步会跳过此分支。'
+    if (!confirm(`从知识库删除「${title}」${scope}？\n${last}原对话和文档会保留。`)) return
+    if (!useLibrary.getState().removeBranch(map.id, root.id)) return
+    if (selected && branch.has(selected)) closeDetails()
   }
   const reveal = (element: Element) => {
     const frame = viewport.current?.getBoundingClientRect()
@@ -252,7 +265,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           }}>
           <ul className="map-roots" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
             {(children.get(null) ?? []).map(root => <MapBranch key={root.id} node={root}
-              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} selected={selected} show={show} />)}
+              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} selected={selected} show={show} onRemove={removeBranch} />)}
           </ul>
         </div>
         <div className="map-navigation" role="group" aria-label="导图视图">
@@ -263,7 +276,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           <button aria-label="放大导图" disabled={view.scale >= 2.5} onClick={() => zoomBy(1.25)}><Icon name="plus" size={16} /></button>
         </div>
       </div>
-      {node && <MapDetails key={node.id} map={map} node={node} onClose={closeDetails} show={show} />}
+      {node && <MapDetails key={node.id} map={map} node={node} onClose={closeDetails} show={show} onRemove={removeBranch} />}
     </section>
   )
 }
@@ -287,7 +300,6 @@ export function KnowledgeLibrary() {
   const dialog = useRef<HTMLDialogElement>(null)
   const map = maps.find(item => item.id === current)
   const topics = useRef<HTMLDetailsElement>(null)
-  const running = useMapGeneration(s => current && s.jobs[current]?.running)
 
   useEffect(() => {
     const element = dialog.current
@@ -324,13 +336,14 @@ export function KnowledgeLibrary() {
               onClick={() => { select(item.id); topics.current!.open = false }}>
               <Icon name="branch" size={16} /><span>{item.title}</span>
             </button>)}
-            <button className="danger" disabled={!!running} onClick={() => {
-              if (confirm('删除这张知识库导图？')) remove(map.id)
-              if (topics.current) topics.current.open = false
-            }}>删除当前导图</button>
           </nav>
         </details>}
-        <button className="ghost-btn" onClick={() => setOpen(false)}><Icon name="back" size={16} />返回画布</button>
+        <div className="knowledge-actions">
+          {map && <button className="delete-map" title="删除整张导图" aria-label="删除整张导图" onClick={() => {
+            if (confirm(`删除整张导图「${map.title}」？\n知识库中的 ${map.nodes.length} 个节点将全部删除，原对话和文档会保留。`)) remove(map.id)
+          }}><Icon name="trash" size={16} /><span>删除整图</span></button>}
+          <button className="ghost-btn" onClick={() => setOpen(false)}><Icon name="back" size={16} />返回画布</button>
+        </div>
       </header>
       {saveError && <p className="knowledge-save-error" role="alert">{saveError}</p>}
       {(open || readingPdf) && (map ? <MapCanvas key={map.id} map={map} /> : <div className="knowledge-empty">

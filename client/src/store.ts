@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Card, Mark, Viewport, DocMeta, SavedState } from './types'
 import * as api from './api.ts'
+import { branchDepths } from './branches.ts'
 import { clamp, screenToWorld, zoomAround } from './geom.ts'
 import { unwrapMark, wrapRangeWithMark } from './marks/wrapRange.ts'
 import { buildPdfMarkFromRange } from './marks/pdfSelection.ts'
@@ -819,19 +820,7 @@ export const useStore = create<Store>((set, get) => ({
   deleteCard: (id, onClose) => {
     const st = get()
     if (!st.cards[id]) return
-    const children = new Map<string, string[]>()
-    for (const card of Object.values(st.cards)) {
-      if (!card.parentId) continue
-      const siblings = children.get(card.parentId) ?? []
-      siblings.push(card.id)
-      children.set(card.parentId, siblings)
-    }
-    const branch = new Map([[id, 0]])
-    for (const [parent, depth] of branch) {
-      for (const child of children.get(parent) ?? []) {
-        if (!branch.has(child)) branch.set(child, depth + 1)
-      }
-    }
+    const branch = branchDepths(Object.values(st.cards), [id])
     onClose?.(branch)
     cancelRequests(branch)
     const cards = { ...st.cards }

@@ -25,11 +25,12 @@ function Excerpt({ node }: { node: KnowledgeNode }) {
   </>
 }
 
-export function MapDetails({ map, node, show, onClose }: {
+export function MapDetails({ map, node, show, onClose, onRemove }: {
   map: KnowledgeMap
   node: KnowledgeNode
   show: (id: string) => void
   onClose: () => void
+  onRemove: (node: KnowledgeNode) => void
 }) {
   const [version, setVersion] = useState<string | null>()
   const [error, setError] = useState('')
@@ -78,6 +79,9 @@ export function MapDetails({ map, node, show, onClose }: {
               void summarizeMap(map.id, { ids: [node.id] })
             }}>仅生成本条摘要</button>}
             {parent && <button onClick={() => show(parent.id)}>查看上一级讲解</button>}
+            <button className="danger" onClick={() => { setMenu(false); onRemove(node) }}>
+              <Icon name="trash" size={16} />删除此分支
+            </button>
           </div>}
         </div>
         <button aria-label="关闭详情" onClick={onClose}><Icon name="close" size={21} /></button>
