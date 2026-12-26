@@ -33,6 +33,11 @@ export function checkMaps(maps: KnowledgeMap[]) {
           typeof node.content !== 'string' || !Array.isArray(node.followups) ||
           node.followups.some(f => typeof f?.q !== 'string' || typeof f.a !== 'string'))
         throw Error('节点编号重复或问答格式异常。')
+      if (node.turnNumbers != null && (!Array.isArray(node.turnNumbers) ||
+          node.turnNumbers.length !== node.followups.length ||
+          node.turnNumbers.some((n, i, all) => !Number.isSafeInteger(n) || n <= (all[i - 1] ?? 0)))) {
+        throw Error('追问轮次异常。')
+      }
       parents.set(node.id, node.parentId)
     }
     const checked = new Set<string>()

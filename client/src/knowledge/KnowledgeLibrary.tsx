@@ -28,7 +28,8 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
         <h4>{question}</h4>
       </div>
       <div className="map-answer-wrap">
-        <button aria-pressed={selected === node.id} className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}`}>
+        <button title={node.needsReview ? '已保留上次摘要，有新的讲解待提炼' : undefined} aria-pressed={selected === node.id} className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}`}>
+          {node.needsReview && <span className="map-status">待更新</span>}
           {points.length ? <span className="map-points">
             {points.slice(0, 3).map((point, index) => <span key={index}>{point}</span>)}
           </span> : <span className="map-placeholder">

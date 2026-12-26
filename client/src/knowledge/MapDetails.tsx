@@ -95,7 +95,8 @@ export function MapDetails({ map, node, show, onClose, onRemove }: {
         if (question && update(map.id, item => ({
           ...item, nodes: item.nodes.map(entry => entry.id === node.id
             ? { ...entry, reviewQuestion: question, editedQuestion: entry.editedQuestion || question !== title,
-              points, editedPoints: entry.editedPoints || points !== node.points } : entry),
+              points, evidence: points === node.points ? entry.evidence : undefined,
+              needsReview: points === node.points && entry.needsReview, editedPoints: entry.editedPoints || points !== node.points } : entry),
         }))) setEditing(false)
       }}>
         <label htmlFor="map-edit-question">导图问题</label>

@@ -6,6 +6,8 @@ export type Origin = {
   owner: string
   start?: number
   end?: number
+  cutoff?: number
+  excluded?: number[]
   offset?: number
   context?: Surroundings
 } | {
@@ -51,7 +53,7 @@ export function snapshotOrigin(mark: Mark, parent?: Card, doc?: DocMeta | null):
       context: mark.context ?? (mark.version && mark.version === doc.version ? pdfContext(doc, pages, mark.text) : undefined) }
   }
   if (!parent || parent.id !== mark.ownerCardId) return
-  const { start, end, offset } = mark.fork ?? {}
+  const { start, end, offset, cutoff, excluded } = mark.fork ?? {}
   let context = mark.context
   // Legacy records may lack DOM context. Only trust a unique literal match in the recorded turn.
   if (!context && start != null && start === end && mark.text) {
@@ -63,5 +65,5 @@ export function snapshotOrigin(mark: Mark, parent?: Card, doc?: DocMeta | null):
       }
     }
   }
-  return { kind: 'card', owner: parent.id, start, end, offset, context }
+  return { kind: 'card', owner: parent.id, start, end, offset, cutoff, excluded, context }
 }

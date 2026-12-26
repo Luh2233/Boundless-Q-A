@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import { branchDepths } from '../branches.ts'
 import { completedFollowups, readConversationSnapshot, useStore } from '../store.ts'
 import { getConfig, summarizeKnowledge } from '../api.ts'
+import { reviewMaterial } from './review.ts'
 import { snapshotOrigin, type Origin } from './origin.ts'
 import type { Card, DocMeta, FollowUp, Mark } from '../types'
 
@@ -20,6 +21,9 @@ export interface KnowledgeNode {
   excerpt: string
   content: string
   followups: FollowUp[]
+  turnNumbers?: number[]
+  evidence?: number[][]
+  needsReview?: boolean
   points: string
   editedPoints?: boolean
 }
@@ -119,29 +123,37 @@ function readNodes(cards: Card[], marks: Record<string, Mark>, previous: Knowled
     const sameParent = old?.parentId === card.parentId
     const excerpt = mark?.text ?? (card.sourceMarkId ? old?.excerpt ?? card.sourceText : '')
     const savedOrigin = sameParent && old?.excerpt === excerpt ? old.origin : undefined
+    const upgrade = savedOrigin?.kind === 'card' && savedOrigin.cutoff == null && mark?.fork && parent
+    const origin = (savedOrigin && !upgrade) ? savedOrigin : mark ? snapshotOrigin(mark, parent, doc) ?? savedOrigin : undefined
+    const turnNumbers = card.followups.flatMap((f, i) => f.failed || f.pending ? [] : [i + 1])
     const node: KnowledgeNode = {
       id: card.id, parentId: card.parentId,
       question: card.question || (card.sourceMarkId ? '这段文字是什么意思？' : card.sourceText) || card.title,
       originalQuestion: card.question ?? (card.sourceMarkId ? '' : card.sourceText),
       excerpt,
-      origin: savedOrigin ?? (mark ? snapshotOrigin(mark, parent, doc) : undefined),
+      origin,
       parentTitle: parent?.title ?? (sameParent ? old?.parentTitle : undefined),
-      parentContent: parent?.content.slice(0, 4500) ?? (sameParent ? old?.parentContent : undefined),
+      // A live parent is stored once in the same map. Keep the old fallback
+      // only for detached records that have no parent snapshot.
+      parentContent: !parent && sameParent ? old?.parentContent : undefined,
       content: card.content,
       report: card.report,
-      followups: completedFollowups(card),
+      followups: completedFollowups(card), turnNumbers,
       points: '',
     }
     if (old) {
       const unchanged = sameMaterial(old, node)
-      if (unchanged && sameParent && old.origin === node.origin && old.report === node.report &&
+      const renumbered = old.turnNumbers && !turnNumbers.every((n, i) => old.turnNumbers?.[i] === n)
+      if (unchanged && old.turnNumbers && !renumbered && sameParent && old.origin === node.origin && old.report === node.report &&
           old.followups.every((f, i) => f.report === node.followups[i].report) &&
           old.originalQuestion === node.originalQuestion &&
           old.parentTitle === node.parentTitle && old.parentContent === node.parentContent) return old
-      if (unchanged || old.editedPoints) {
-        node.points = old.points
-        node.editedPoints = old.editedPoints
-      }
+      node.points = old.points
+      node.editedPoints = old.editedPoints
+      if (unchanged && !renumbered) {
+        node.evidence = old.evidence
+        node.needsReview = old.needsReview
+      } else if (old.points.trim() && !old.editedPoints) node.needsReview = true
       if (old.editedQuestion || (old.question === node.question && old.excerpt === node.excerpt)) {
         node.reviewQuestion = old.reviewQuestion
         node.editedQuestion = old.editedQuestion
@@ -322,7 +334,7 @@ export function knowledgeQuestion(node: KnowledgeNode, parent?: KnowledgeNode) {
 }
 
 export function hasPendingSummary(node: KnowledgeNode) {
-  return !node.points.trim() && !node.editedPoints && !!node.content.trim()
+  return (!node.points.trim() || !!node.needsReview) && !node.editedPoints && !!node.content.trim()
 }
 
 export async function summarizeMap(id: string, { automatic = false, ids }: { automatic?: boolean; ids?: string[] } = {}) {
@@ -358,8 +370,7 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
       const parent = current.nodes.find(item => item.id === node.parentId)
       const question = knowledgeQuestion(node, parent)
       const result = await summarizeKnowledge({
-        ...node, question, parentTitle: node.parentTitle || parent?.question,
-        parentContent: node.parentContent || parent?.content,
+        ...reviewMaterial(current, node, question),
         rewriteQuestion: !node.reviewQuestion && question === plainQuestion(node.question),
         questionOnly: false, automatic: targets.get(node.id), expectedMode: mode, purpose: 'mindmap',
       }, controller.signal).catch(error => {
@@ -368,14 +379,14 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
       })
       if (controller.signal.aborted) return
       if (!result || !targets.has(node.id)) continue
-      const { points, reviewQuestion } = result
+      const { points, reviewQuestion, evidence } = result
       const latest = useLibrary.getState().maps.find(item => item.id === id)?.nodes.find(item => item.id === node.id)
-      if (!latest || !hasPendingSummary(latest) || !sameMaterial(latest, node) ||
-          latest.reviewQuestion !== node.reviewQuestion || latest.parentContent !== node.parentContent ||
-          latest.parentTitle !== node.parentTitle) continue
+      // Replaced snapshots can have new origins or renumbered turns even when
+      // visible question text stayed the same. Never apply the old references.
+      if (latest !== node || !hasPendingSummary(latest)) continue
       const saved = useLibrary.getState().update(id, item => ({
         ...item, nodes: item.nodes.map(entry => entry.id === node.id ? {
-          ...entry, points: points.slice(0, 2).join('\n'),
+          ...entry, evidence, needsReview: false, points: points.slice(0, 2).join('\n'),
           reviewQuestion: entry.reviewQuestion || reviewQuestion,
         } : entry),
       }))

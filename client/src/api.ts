@@ -1,6 +1,6 @@
 import { modelEvents } from '../../shared/events.mjs'
 import type { BranchContext } from './context/assemble.ts'
-import type { DocMeta, SavedState, CardMemo, FollowUp } from './types'
+import type { DocMeta, SavedState, CardMemo } from './types'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -164,32 +164,21 @@ export interface FollowupPayload {
 export const streamFollowup = (payload: FollowupPayload, cbs: StreamCbs, signal?: AbortSignal) =>
   readSSE('/api/followup', payload, cbs, undefined, signal)
 
-export async function summarizeKnowledge(node: { question: string; excerpt: string; content: string; followups: FollowUp[]; parentTitle?: string; parentContent?: string; rewriteQuestion: boolean; questionOnly: boolean; automatic?: boolean; expectedMode?: ModelMode; purpose?: 'mindmap' }, signal?: AbortSignal) {
+type ReviewRequest = ReturnType<typeof import('./knowledge/review.ts').reviewMaterial> & {
+  rewriteQuestion: boolean; questionOnly: boolean; automatic?: boolean; expectedMode: ModelMode; purpose: 'mindmap'
+}
+export async function summarizeKnowledge(node: ReviewRequest, signal?: AbortSignal) {
   const res = await fetch('/api/knowledge/summarize', {
-    method: 'POST',
+    ...await transfer(node),
     signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      question: node.question.slice(0, 2000),
-      excerpt: node.excerpt.slice(0, 4000),
-      parentTitle: node.parentTitle?.slice(0, 500),
-      parentContent: node.parentContent?.slice(0, 4500),
-      rewriteQuestion: node.rewriteQuestion,
-      questionOnly: node.questionOnly,
-      automatic: node.automatic,
-      expectedMode: node.expectedMode,
-      purpose: node.purpose,
-      content: node.content.slice(0, 14000),
-      followups: node.followups.slice(-8).map(({ q, a }) => ({ q: q.slice(0, 500), a: a.slice(0, 1500) })),
-    }),
   }).catch(() => {
     throw Object.assign(new Error('与无界问答后端的连接已断开，请稍后重新提炼。'), { status: 503 })
   })
-  const result: { error?: string; points?: string[]; reviewQuestion?: string } | null = await res.json().catch(() => null)
+  const result: { error?: string; points?: string[]; evidence?: number[][]; reviewQuestion?: string } | null = await res.json().catch(() => null)
   if (!result || !res.ok) {
     throw Object.assign(new Error(result?.error || '提炼服务没有正常响应，请稍后重试。'), { status: res.ok ? 503 : res.status })
   }
   const points = Array.isArray(result.points) ? result.points.filter(p => typeof p === 'string' && p.trim()) : []
   if (!node.questionOnly && !points.length) throw new Error('未收到复习要点，请重试。')
-  return { points, reviewQuestion: typeof result.reviewQuestion === 'string' ? result.reviewQuestion : undefined }
+  return { points, evidence: result.evidence, reviewQuestion: typeof result.reviewQuestion === 'string' ? result.reviewQuestion : undefined }
 }

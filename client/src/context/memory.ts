@@ -1,8 +1,13 @@
 import type { Card, FollowUp } from '../types'
 import { cardTurns, type Step, type Turn } from './path.ts'
 
-const correction = /更正|纠正|说错了|改为|改成|修正|应该是|correction|instead of/i
-const condition =
+// A counterfactual can contain the same verb as a retraction ("改为").
+export function changeKind(q: string) {
+  if (/更正|纠正|说错了|修正|笔误|有误|实际是|原题是|以此为准|\bcorrection\b|i meant|i was wrong/i.test(q)) return 'correction'
+  if (/如果|假如|若|假使|假设改|会怎样|会如何|会发生|会怎么|是否|能否|可否|吗[？?]?$|呢[？?]?$|what if|suppose|would happen/i.test(q)) return 'hypothesis'
+  if (/改为|改成|应该是|instead of/i.test(q)) return 'correction'
+}
+export const condition =
   /假设|设定|前提|令\s*[\wα-ω]|约定|定义为|记住|独立|不放回|请用|只能|务必|不要|仍不懂|还没(理解|明白)|\b(assume|suppose|given|define|remember)\b|[\wα-ω]\s*[=<>≤≥]/i
 const sizeCache = new WeakMap<FollowUp, number>()
 
@@ -49,7 +54,7 @@ export function memory(path: Step[]) {
     const fork = path[i + 1]?.source?.fork
     if (
       fork &&
-      step.card.followups.some((f, j) => j >= fork.cutoff && !f.pending && !f.failed && correction.test(f.q))
+      step.card.followups.some((f, j) => j >= fork.cutoff && !f.pending && !f.failed && changeKind(f.q) === 'correction')
     ) {
       laterCorrection = true
     }
@@ -60,8 +65,8 @@ export function memory(path: Step[]) {
         continue
       }
       // A different hypothetical value alone is not a retraction.
-      if (key && correction.test(turn.q)) keys.add(key)
-      if (key || correction.test(turn.q) || condition.test(turn.q)) constraints.push(turn)
+      if (key && changeKind(turn.q) === 'correction') keys.add(key)
+      if (key || changeKind(turn.q) === 'correction' || condition.test(turn.q)) constraints.push(turn)
     }
     const older = step.turns.filter((t) => t.n).slice(0, -4)
     for (const group of batches(older).reverse()) {

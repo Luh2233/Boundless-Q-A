@@ -517,3 +517,44 @@ test('存储损坏时只读保护，容量不足时不把未写入的收藏显�
   assert.equal(useLibrary.getState().maps.length, 0)
   assert.equal(saved.has(key), false)
 })
+
+test('待更新时保留可读旧摘要，订阅不在后台请求，失败后只重试本节点并更新依据', async t => {
+  const id = 'chat:original'
+  const lib = useLibrary.getState
+  let count = 0
+  const root = card('1')
+  const old = { id:'1', parentId:null, question:'1', excerpt:'', content:'正文', followups:[], points:'旧摘要', evidence:[[0]] }
+  useLibrary.setState({maps:[{id, title:'提炼', nodes:[old]}]})
+  useStore.setState({conversationId:'original', cards:{1:root}})
+  t.mock.method(globalThis, 'fetch', async (url:string, init:RequestInit) => {
+    if (url === '/api/config') return Response.json({mode:'chatgpt'})
+    const body = JSON.parse(String(init.body))
+    assert.equal(body.reviewVersion, 1)
+    assert.equal(body.followups[0].n, 2)
+    assert.doesNotMatch(String(init.body), /失败内容|旧摘要/)
+    count++
+    return count === 1 ? Response.json({error:'模型暂不可用'},{status:503})
+      : Response.json({points:['新摘要'],evidence:[[2]]})
+  })
+  const stop = startKnowledgeSync()
+  t.after(stop)
+  useStore.setState(s => ({cards:{1:{...root,followups:[
+    {q:'失败',a:'失败内容',failed:true}, {q:'更正条件',a:'新解释'},
+  ]}}, answerVersion:s.answerVersion+1}))
+  await tick()
+  const current = () => lib().maps[0].nodes[0]
+  assert.equal(count,0)
+  assert.equal(current().needsReview,true)
+  assert.equal(current().points,'旧摘要')
+  assert.deepEqual(current().turnNumbers,[2])
+  useStore.setState({cards:{}})
+  useLibrary.setState({maps:JSON.parse(saved.get('wujie-wenda:knowledge-maps')!)})
+  await summarizeMap(id)
+  assert.equal(current().points,'旧摘要')
+  assert.equal(current().needsReview,true)
+  await summarizeMap(id,{ids:['1']})
+  assert.equal(current().points,'新摘要')
+  assert.equal(current().needsReview,false)
+  assert.deepEqual(current().evidence,[[2]])
+  assert.equal(count,2)
+})
