@@ -5,7 +5,7 @@ try {
   for (const mode of ['baseline', 'keyword', 'semantic', 'hybrid']) {
     const rank = async (doc, index, q) => {
       const vectors = await vectorsFor(doc, index)?.ready;
-      if (!vectors) throw new Error('未加载本地 E5，请参考 README 安装模型。');
+      if (!vectors) throw new Error('未加载本地 E5。无需额外模型的对照请运行 node server/fixtures/baselines.mjs。');
       if (mode === 'hybrid') return vectors;
       return { ...(await semanticRank(vectors, q)), only: mode === 'semantic' };
     };
