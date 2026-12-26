@@ -1,5 +1,8 @@
-import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { flushSync } from 'react-dom'
+import { memo, useImperativeHandle, type Ref, useLayoutEffect, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Icon } from '../ui/Icon'
+import { LibrarySearch } from './LibrarySearch'
+import type { Destination } from './search'
 import { MapDetails } from './MapDetails'
 import { zoomAround } from '../geom'
 import { branchDepths } from '../branches'
@@ -8,17 +11,19 @@ import { legacyFromBackup, missingLegacy } from './legacy'
 import { hasPendingSummary, restoreCollections, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
 import type { KnowledgeMap, KnowledgeNode } from './library'
 
-const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, failures, selected, show, onRemove }: {
+const MapBranch = memo(function MapBranch({ node, parent, folded, toggle, branchesByParent, generationNode, failures, selected, show, onRemove }: {
   node: KnowledgeNode
   parent?: KnowledgeNode
   branchesByParent: Map<string | null, KnowledgeNode[]>
+  folded: ReadonlySet<string>
+  toggle: (id: string) => void
   generationNode?: string
   failures?: ReadonlyMap<string, string>
   selected: string | null
   show: (id: string) => void
   onRemove: (node: KnowledgeNode) => void
 }) {
-  const [collapsed, setCollapsed] = useState(false)
+  const collapsed = folded.has(node.id)
   const branches = branchesByParent.get(node.id) ?? []
   const points = node.points.split('\n').filter(line => line.trim())
   const question = knowledgeQuestion(node, parent)
@@ -47,19 +52,33 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
           aria-expanded={!collapsed} aria-label={collapsed ? '展开追问分支' : '折叠追问分支'}
           onClick={event => {
             if (!collapsed && event.currentTarget.closest('li')?.querySelector('ul [data-selected]')) show(node.id)
-            setCollapsed(value => !value)
+            toggle(node.id)
           }}><Icon name={collapsed ? 'plus' : 'minus'} size={15} />{collapsed && branches.length}</button>}
       </div>
       {!collapsed && branches.length > 0 && (
         <ul className="map-children">{branches.map(child => <MapBranch key={child.id} node={child} parent={node}
-          branchesByParent={branchesByParent} generationNode={generationNode} failures={failures} selected={selected} show={show} onRemove={onRemove} />)}</ul>
+          folded={folded} toggle={toggle} branchesByParent={branchesByParent} generationNode={generationNode} failures={failures} selected={selected} show={show} onRemove={onRemove} />)}</ul>
       )}
     </li>
   )
 })
 
-function MapCanvas({ map }: { map: KnowledgeMap }) {
-  const [selected, setSelected] = useState<string | null>(null)
+type Locate = (target: Destination) => void
+
+function MapCanvas({ map, ref }: { map: KnowledgeMap; ref: Ref<Locate> }) {
+  const [selection, setSelection] = useState<Destination | null>(null)
+  const selected = selection?.nodeId ?? null
+  const [folded, setFolded] = useState(new Set<string>())
+  function toggle(id: string) {
+    setFolded(previous => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const locating = useRef(false)
+  const motion = useRef<Animation | null>(null)
   const [view, setView] = useState<Viewport>({ x: 0, y: 0, scale: 1 })
   const [dragging, setDragging] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
@@ -87,12 +106,12 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   const show = (id: string) => {
     previousView.current ??= view
     manualView.current = true
-    setSelected(id)
+    setSelection({ mapId: map.id, nodeId: id })
   }
   const closeDetails = () => {
     if (previousView.current) setView(previousView.current)
     previousView.current = null
-    setSelected(null)
+    setSelection(null)
     viewport.current?.focus({ preventScroll: true })
   }
   const removeBranch = (root: KnowledgeNode) => {
@@ -137,11 +156,34 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
     setView({ x, y, scale: 1 })
   }
 
+  useImperativeHandle(ref, () => (target: Destination) => {
+    if (target.mapId !== map.id) return
+    if (!target.nodeId) {
+      closeDetails()
+      manualView.current = false
+      resetView()
+      return
+    }
+    // Reveal just the ancestors. Folded siblings keep their own state.
+    const byId = new Map(map.nodes.map(item => [item.id, item]))
+    const match = byId.get(target.nodeId)
+    if (!match) return
+    const next = new Set(folded)
+    for (let id = match.parentId; id; id = byId.get(id)?.parentId ?? null) next.delete(id)
+    setFolded(next)
+    previousView.current ??= view
+    manualView.current = true
+    locating.current = true
+    setSelection(target)
+    viewport.current?.focus({ preventScroll: true })
+  })
+
   useLayoutEffect(() => {
     const element = viewport.current
     if (!element) return
-    const fit = () => {
-      if (!selected) {
+    const fit = (jump = false) => {
+      motion.current?.cancel()
+      if (!selection?.nodeId) {
         if (!manualView.current) resetView(map.focusId)
         return
       }
@@ -163,17 +205,34 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
         const pad = span * scale / matrix.a / 2 + 16
         return Math.max(pad, Math.min(v, size - pad))
       }
-      const x = tree.offsetWidth * scale <= box.width - 32
+      const x = jump ? box.width / 2 : tree.offsetWidth * scale <= box.width - 32
         ? (box.width - tree.offsetWidth * scale) / 2 + dx * scale
         : clamp(q.left - box.left + width / 2, box.width, width)
-      const y = clamp(a.top - box.top + a.height / 2, box.height, height)
-      setView({ x: x - offset - dx * scale, y: y - tree.offsetTop - dy * scale, scale })
+      const y = jump ? box.height / 2 : clamp(a.top - box.top + a.height / 2, box.height, height)
+      const next = { x: x - offset - dx * scale, y: y - tree.offsetTop - dy * scale, scale }
+      if (jump && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        motion.current = tree.animate([
+          { transform: tree.style.transform },
+          { transform: `translate(${next.x}px, ${next.y}px) scale(${next.scale})` },
+        ], { duration: 320, easing: 'cubic-bezier(.22,.75,.2,1)' })
+        branch?.querySelector('.map-answer')?.animate([
+          { boxShadow: '0 0 0 0 #46775700' }, { boxShadow: '0 0 0 6px #46775740' }, { boxShadow: '0 0 0 0 #46775700' },
+        ], { delay: 180, duration: 1000 })
+      }
+      setView(next)
     }
-    fit()
-    const observer = new ResizeObserver(fit)
+    fit(locating.current)
+    locating.current = false
+    let width = element.clientWidth, height = element.clientHeight
+    const observer = new ResizeObserver(() => {
+      if (width === element.clientWidth && height === element.clientHeight) return
+      width = element.clientWidth
+      height = element.clientHeight
+      fit()
+    })
     observer.observe(element)
     return () => observer.disconnect()
-  }, [map.focusId, selected])
+  }, [map.focusId, selection])
 
   useEffect(() => {
     const element = viewport.current
@@ -214,11 +273,13 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   }, [])
 
   function pan(dx: number, dy: number) {
+    motion.current?.cancel()
     manualView.current = true
     setView(current => ({ ...current, x: current.x + dx, y: current.y + dy }))
   }
 
   function zoomBy(factor: number, x?: number, y?: number) {
+    motion.current?.cancel()
     manualView.current = true
     const element = viewport.current
     const content = element?.firstElementChild as HTMLElement | null
@@ -281,7 +342,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           }}>
           <ul className="map-roots" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
             {(children.get(null) ?? []).map(root => <MapBranch key={root.id} node={root}
-              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} failures={job?.failures} selected={selected} show={show} onRemove={removeBranch} />)}
+              folded={folded} toggle={toggle} branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} failures={job?.failures} selected={selected} show={show} onRemove={removeBranch} />)}
           </ul>
         </div>
         <div className="map-navigation" role="group" aria-label="导图视图">
@@ -292,13 +353,14 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           <button aria-label="放大导图" disabled={view.scale >= 2.5} onClick={() => zoomBy(1.25)}><Icon name="plus" size={16} /></button>
         </div>
       </div>
-      {node && <MapDetails key={node.id} map={map} node={node} onClose={closeDetails} show={show} onRemove={removeBranch} />}
+      {node && <MapDetails key={node.id} selection={selection} map={map} node={node} onClose={closeDetails} show={show} onRemove={removeBranch} />}
     </section>
   )
 }
 
 export function KnowledgeLibrary() {
   const { maps, open, current, saveError, setOpen, select, remove } = useLibrary()
+  const locate = useRef<Locate>(null)
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState<KnowledgeMap[]>([])
   const [fragment, setFragment] = useState(location.hash)
@@ -416,6 +478,11 @@ export function KnowledgeLibrary() {
           </nav>
         </details>}
         <div className="knowledge-actions">
+          {open && map && <LibrarySearch maps={maps} current={map.id} locate={hit => {
+            // A different map mounts its own canvas and may reuse the same node IDs.
+            if (hit.mapId !== map.id) flushSync(() => select(hit.mapId))
+            locate.current?.(hit)
+          }} />}
           {map && <button className="delete-map" title="删除整张导图" aria-label="删除整张导图" onClick={() => {
             if (confirm(`删除整张导图「${map.title}」？\n知识库中的 ${map.nodes.length} 个节点将全部删除，原对话和文档会保留。`)) remove(map.id)
           }}><Icon name="trash" size={16} /><span>删除整图</span></button>}
@@ -428,7 +495,7 @@ export function KnowledgeLibrary() {
         <button className="ghost-btn" onClick={() => { setPending([]); setNotice('') }}>{pending.length ? '取消' : '知道了'}</button>
       </div>}
       {saveError && <p className="knowledge-save-error" role="alert">{saveError}</p>}
-      {(open || readingPdf) && (map ? <MapCanvas key={map.id} map={map} /> : <div className="knowledge-empty">
+      {(open || readingPdf) && (map ? <MapCanvas key={map.id} map={map} ref={locate} /> : <div className="knowledge-empty">
         <Icon name="branch" size={34} />
         <h3>还没有思维导图</h3>
         <p>打开讲解小窗的「⋯」菜单，选择「创建思维导图并导入知识库」。</p>

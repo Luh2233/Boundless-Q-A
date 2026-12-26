@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { Destination } from './search'
 import { Icon } from '../ui/Icon'
 import { listDocs } from '../api'
 import { Markdown } from '../cards/Markdown'
@@ -25,7 +26,8 @@ function Excerpt({ node }: { node: KnowledgeNode }) {
   </>
 }
 
-export function MapDetails({ map, node, show, onClose, onRemove }: {
+export function MapDetails({ map, node, selection, show, onClose, onRemove }: {
+  selection: Destination | null
   map: KnowledgeMap
   node: KnowledgeNode
   show: (id: string) => void
@@ -58,8 +60,22 @@ export function MapDetails({ map, node, show, onClose, onRemove }: {
   const title = knowledgeQuestion(node, parent)
   const question = node.originalQuestion ?? (node.question === '这段文字是什么意思？' ? '' : node.question)
   const [menu, setMenu] = useState(false)
+  const panel = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const aside = panel.current
+    if (!aside) return
+    if (selection?.turn == null) {
+      aside.scrollTop = 0
+      return
+    }
+    const turn = aside.querySelectorAll<HTMLDetailsElement>('.map-history details')[selection.turn]
+    if (turn) {
+      turn.open = true
+      aside.scrollTop += turn.getBoundingClientRect().top - aside.getBoundingClientRect().top - 66
+    }
+  }, [selection])
   return (
-    <aside className="map-details" aria-label="讲解详情" onKeyDown={event => {
+    <aside ref={panel} className="map-details" aria-label="讲解详情" onKeyDown={event => {
       if (event.key === 'Escape' && (editing || menu)) {
         event.preventDefault()
         setEditing(false)
