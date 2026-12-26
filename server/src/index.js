@@ -442,7 +442,8 @@ app.post('/api/knowledge/summarize', route(async (req, res) => {
         { role: 'system', content: instructions + ' 只返回要求的行，不要加入前言、标题、代码围栏或说明。' },
         messages[1],
       ] : messages;
-      for await (const text of modelStream({ ...cfg, signal, maxTokens, temperature: 0.2, messages: prompt })) output += text;
+      for await (const text of modelStream({ ...cfg, signal, maxTokens, temperature: 0.2, messages: prompt,
+        retryBusy: attempt === 0 && !questionOnly })) output += text;
       const parsed = readKnowledgeOutput(output, input.question, canRewrite);
       reviewQuestion ??= parsed.reviewQuestion;
       if (questionOnly ? reviewQuestion || output.trim() === '无法补全' : parsed.points.length) {

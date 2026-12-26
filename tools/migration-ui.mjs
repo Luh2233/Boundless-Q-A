@@ -3,7 +3,7 @@ const dest = 'http://127.0.0.1:8787'
 const session = 'SESSION_ID'
 function snapshot() {
   const keys = Object.keys(localStorage).sort().filter(k =>
-    /^wujie-wenda:(question-canvas(:.+)?|conversations|active-conversation|knowledge(-maps)?|merged-5173)$/.test(k))
+    /^wujie-wenda:(question-canvas(:.+)?|conversations|active-conversation|knowledge(-maps)?|merged-5173|merged-legacy-v2)$/.test(k))
   return Object.fromEntries(keys.map(k => [k, localStorage.getItem(k)]))
 }
 
@@ -59,7 +59,7 @@ function start() {
       const plan = await response.json()
       if (!response.ok) throw Error(plan.error)
       report.textContent = ['5173　' + describe(plan.source), '8787　' + describe(plan.target),
-        '合并后　' + describe(plan.merged), '另存冲突记录 ' + plan.conflicts + ' 项',
+        '合并后　' + describe(plan.merged), '旧版收藏 ' + plan.legacyCount + ' 条，补回 ' + plan.recovered + ' 条', '另存冲突记录 ' + plan.conflicts + ' 项',
         '已核对本机备份　' + plan.path].join('\n')
       prepare.hidden = true
       if (!Object.keys(plan.writes).length) {

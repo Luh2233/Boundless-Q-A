@@ -282,17 +282,36 @@ async function access(signal, rejectedToken) {
   });
 }
 
-function inferenceError(issue, status) {
-  const code = issue?.code;
+function retryDelay(response) {
+  const value = response.headers.get('retry-after');
+  if (!value) return 0;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
+}
+
+function inferenceError(event, status, wait = 0) {
+  // Keep outer status fields when the API nests details in a streaming event.
+  const envelope = event?.response ?? event;
+  let issue = envelope;
+  for (let i = 0; i < 2 && issue?.error && typeof issue.error === 'object'; i++) issue = issue.error;
+  const code = issue?.code ?? envelope?.code ?? event?.code ?? issue?.type;
+  const detail = [issue, envelope, event].flatMap(value => [value?.status_code, value?.status])
+    .find(value => /^[45]\d\d$/.test(String(value)));
+  if (!status && detail) status = Number(detail);
+  const later = wait > 0 ? `请在 ${Math.ceil(wait / 1000)} 秒后重试。` : '请稍后重试。';
   if (code === 'context_length_exceeded' || code === 'input_too_long') {
     return error('输入超过当前模型的上下文窗口，请缩小划选范围或切换到更大窗口的模型。', 400);
   }
   if (code === 'subscription_sharing_usage_unavailable') {
     return error('暂时无法查询 ChatGPT 订阅额度，请稍后重试。', 503);
   }
-  if (status === 429 || code === 'subscription_sharing_usage_limit_exceeded') {
+  if (['subscription_sharing_usage_limit_exceeded', 'insufficient_quota', 'usage_limit_reached'].includes(code)) {
     return error('已达到 ChatGPT 订阅或应用额度上限，请在 ChatGPT 设置中查看用量。', 429);
   }
+  if (code === 'rate_limit_exceeded' || code === 'rate_limit_error') {
+    return error('ChatGPT 请求过于频繁，' + later, 429);
+  }
+  if (status === 429) return error('ChatGPT 请求受限（HTTP 429），' + later + '若持续受限，请检查订阅用量。', 429);
   if (status === 401 || code === 'invalid_token') return error('OpenAI 未接受当前 ChatGPT 授权。若重试仍失败，请在设置中重新登录。', 401);
   if (code === 'subscription_sharing_unsupported_capability' || code === 'model_not_found' ||
       issue?.param === 'model' || issue?.param === 'reasoning.effort') {
@@ -302,11 +321,20 @@ function inferenceError(issue, status) {
   if (status === 403 || code === 'subscription_sharing_user_not_eligible') {
     return error('此 ChatGPT 账号或工作区无法使用该订阅功能。', 403);
   }
+  if (status === 408 || status === 504 || code === 'timeout' || code === 'request_timeout') {
+    return error('ChatGPT 推理服务响应超时，' + later, 504);
+  }
   if (status === 400) {
     return error('ChatGPT 不支持当前请求，请在设置中检查模型和推理强度。', 400);
   }
-  if (status >= 500) return error(`OpenAI 推理服务暂时不可用（HTTP ${status}），请稍后重试。`, status);
-  return error('ChatGPT 暂时无法完成请求，请稍后重试。');
+  const unavailable = ['server_error', 'service_unavailable', 'overloaded_error'].includes(code);
+  if (status >= 500 || unavailable) {
+    const hint = status ? `（HTTP ${status}）` : '';
+    return Object.assign(error(`OpenAI 推理服务暂时不可用${hint}，` + later, status || 503), { busy: !code || unavailable });
+  }
+  // Never echo arbitrary upstream messages, codes or fragments of user input.
+  const hint = status ? `HTTP ${status}` : event?.type === 'response.failed' ? 'response.failed' : '流式错误';
+  return error(`ChatGPT 未完成请求（${hint}），未提供可识别的原因。请重试或更换模型。`);
 }
 
 const fallbackEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -339,7 +367,7 @@ export async function chatgptModels({ refresh = false, signal } = {}) {
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     if (!refresh && response.status >= 500 && catalog?.token === token) return catalog.models;
-    throw inferenceError(data?.error, response.status);
+    throw inferenceError(data, response.status, retryDelay(response));
   }
   if (!Array.isArray(data?.models)) throw error('ChatGPT 返回的模型列表格式有误，请重试。');
   const models = data.models.filter(model => model?.visibility === 'list' &&
@@ -369,7 +397,7 @@ export async function validateChatGPTModel(model, effort, signal) {
   return (await resolveChatGPTModel(model, effort, signal)).id;
 }
 
-export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, signal, onUsage, singleAttempt }) {
+export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, signal, onUsage, singleAttempt, retryBusy = false }) {
   const active = connection.signal;
   signal = signal ? AbortSignal.any([signal, active]) : active;
   const selected = await resolveChatGPTModel(chatgptModel, chatgptEffort, signal);
@@ -408,9 +436,17 @@ export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, si
     signal.throwIfAborted();
     res = await reply();
   }
-  if (!res.ok) {
+  while (!res.ok) {
     const data = await res.json().catch(() => null);
-    throw inferenceError(data?.error, res.status);
+    signal.throwIfAborted();
+    const wait = retryDelay(res);
+    const failure = inferenceError(data, res.status, wait);
+    // Only a short service-unavailable rejection before streaming may be replayed.
+    // Never replay an accepted stream, a quota check or an ambiguous gateway timeout.
+    if (!retryBusy || singleAttempt || retriedConnection || res.status !== 503 || !failure.busy || wait > 2000) throw failure;
+    retriedConnection = true;
+    await delay(Math.max(600, wait), undefined, { signal }).catch(() => signal.throwIfAborted());
+    res = await reply();
   }
   if (!res.body) throw error('ChatGPT 未返回流式响应。');
   let emitted = false;
@@ -433,7 +469,7 @@ export async function* chatgptStream({ messages, chatgptModel, chatgptEffort, si
         return;
       }
       if (event.type === 'response.failed' || event.type === 'error') {
-        throw inferenceError(event.response?.error ?? event);
+        throw inferenceError(event);
       }
       if (event.type === 'response.incomplete') throw error('ChatGPT 回答未完整生成，请重试。');
     }

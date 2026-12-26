@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as tick } from 'node:timers/promises'
 import { useStore, completedFollowups } from '../src/store.ts'
-import { startKnowledgeSync, useLibrary, knowledgeQuestion, summarizeMap, useMapGeneration } from '../src/knowledge/library.ts'
+import { legacyFromBackup } from '../src/knowledge/legacy.ts'
+import { restoreCollections, startKnowledgeSync, useLibrary, knowledgeQuestion, summarizeMap, useMapGeneration } from '../src/knowledge/library.ts'
 import { matchesCitation } from '../src/pdf/citation.ts'
 import { snapshotOrigin } from '../src/knowledge/origin.ts'
 import { zoomAround } from '../src/geom.ts'
@@ -312,6 +313,38 @@ test('重复导入、刷新和切换零新增提炼，新增两级和追问按�
   assert.deepEqual(JSON.parse(saved.get('wujie-wenda:knowledge-maps')!), JSON.parse(JSON.stringify(lib().maps)))
 })
 
+test('打开知识库默认跟随当前对话，引用返回保留正在浏览的另一张导图', () => {
+  const lib = useLibrary.getState
+  const node = { id: '1', parentId: null, question: '问题', content: '正文', excerpt: '', followups: [], points: '摘要' }
+  const older = { id: 'chat:older', title: '旧对话的完整导图', nodes: [node, { ...node, id: '2', parentId: '1' }] }
+  const newer = { id: 'chat:current', title: '当前对话的局部导图', nodes: [node] }
+  // 与合并后的实际存储同形：较早合并进来的另一张导图排在第一位，当前对话的导图排在后面。
+  useLibrary.setState({ maps: [older, newer], current: null, open: false })
+  useStore.setState({ conversationId: 'current' })
+  lib().openLibrary()
+  assert.equal(lib().open, true)
+  assert.equal(lib().current, newer.id)
+
+  // 用户可在顶部选择器主动浏览另一张图；引用跳转恢复窗口时不能把选择改回当前对话。
+  lib().select(older.id)
+  lib().setOpen(false)
+  assert.equal(lib().current, older.id)
+  useStore.setState({ conversationId: 'another' })
+  lib().setOpen(true)
+  assert.equal(lib().current, older.id)
+  lib().setOpen(false)
+
+  // 再次从顶部显式打开，应回到当前对话的导图；当前对话没有导图时可继续浏览已有的图。
+  useStore.setState({ conversationId: 'current' })
+  lib().openLibrary()
+  assert.equal(lib().current, newer.id)
+  lib().setOpen(false)
+  useStore.setState({ conversationId: 'without-map' })
+  lib().openLibrary()
+  assert.equal(lib().open, true)
+  assert.equal(lib().current, newer.id)
+})
+
 test('同编号跨文档隔离，单条重试不会重跑其它节点，删除再导入后拒收旧响应', async t => {
   const lib = useLibrary.getState
   const node = { id: '1', parentId: null, question: '问题', content: '正文', excerpt: '', followups: [], points: '' }
@@ -438,4 +471,49 @@ test('提炼中的分支被删除后，迟到响应和失败都不影响其他�
     assert.deepEqual(lib().maps[0].nodes.map(n => n.points), ['如何开发 Agent'])
     assert.equal(useMapGeneration.getState().jobs[id].error, undefined)
   }
+})
+
+test('恢复备份只追加缺失收藏，空库可直接查看，不调用模型，其他标签页写入后拒绝覆盖', t => {
+  const key = 'wujie-wenda:knowledge-maps'
+  const lib = useLibrary.getState
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw Error('不应调用模型') })
+  const topics = ['a', 'b'].map(id => ({ id, title: '原收藏', nodes: [
+    { id: '3', question: '问题', excerpt: '划线', content: '讲解', points: '旧摘要' },
+  ] }))
+  const backup = (n: number) => legacyFromBackup(JSON.stringify({ 5173: {
+    'wujie-wenda:knowledge': JSON.stringify(topics.slice(0, n)),
+  } }))
+  assert.throws(() => legacyFromBackup('{}'))
+  assert.equal(restoreCollections(backup(1)).length, 1)
+  const id = lib().maps[0].id
+  assert.equal(lib().current, id)
+  assert.ok(lib().update(id, map => ({ ...map, nodes: [{ ...map.nodes[0], points: '手改后' }] })))
+  assert.equal(restoreCollections(backup(2)).length, 1)
+  assert.equal(restoreCollections(backup(2)).length, 0)
+  assert.deepEqual(JSON.parse(saved.get(key)!).map((m: { nodes: { points: string }[] }) => m.nodes[0].points), ['手改后', '旧摘要'])
+  saved.set(key, '[]')
+  assert.equal(lib().remove(id), false)
+  assert.match(lib().saveError, /其他页面/)
+  assert.equal(saved.get(key), '[]')
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('存储损坏时只读保护，容量不足时不把未写入的收藏显示为恢复成功', async t => {
+  const key = 'wujie-wenda:knowledge-maps'
+  const raw = JSON.stringify({ 5173: { 'wujie-wenda:knowledge': JSON.stringify([
+    { id: 'a', title: '原收藏', nodes: [{ id: '1', question: '问题', content: '正文' }] },
+  ]) } })
+  const snapshots = legacyFromBackup(raw)
+  saved.set(key, '[')
+  const path = '../src/knowledge/library.ts?invalid-storage'
+  const broken = await import(path)
+  assert.match(broken.useLibrary.getState().saveError, /读取失败/)
+  assert.throws(() => broken.restoreCollections(snapshots), /读取失败/)
+  assert.equal(saved.get(key), '[')
+  saved.clear()
+  useLibrary.setState({ open: true })
+  t.mock.method(localStorage, 'setItem', () => { throw Error('quota') })
+  assert.throws(() => restoreCollections(snapshots), /存储空间/)
+  assert.equal(useLibrary.getState().maps.length, 0)
+  assert.equal(saved.has(key), false)
 })

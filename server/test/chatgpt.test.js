@@ -25,6 +25,8 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
   let responseFailure;
   let rejectAccess = false;
   let finalOnly = false;
+  let replyCount = 0;
+  const responses = [];
   let temporaryConnectFailure = false;
 
   const token = () => {
@@ -62,6 +64,8 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
           { slug: 'hidden', display_name: 'Hidden', visibility: 'hide' },
         ] });
       case 'https://api.openai.com/v1/responses':
+        replyCount++;
+        if (responses.length) return responses.shift();
         if (temporaryConnectFailure) {
           temporaryConnectFailure = false;
           throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } });
@@ -121,9 +125,9 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
     chatgptModel: 'gpt-visible', chatgptEffort: 'high', temperature: 0, maxTokens: 20,
     messages: [{ role: 'system', content: '指令' }, { role: 'user', content: '问题' }],
   };
-  const generate = async () => {
+  const generate = async (options = {}) => {
     let text = '';
-    for await (const chunk of chatgpt.chatgptStream(config)) text += chunk;
+    for await (const chunk of chatgpt.chatgptStream({ ...config, ...options })) text += chunk;
     return text;
   };
   assert.equal(await generate(), '讲解');
@@ -155,6 +159,70 @@ test('ChatGPT PKCE 登录、模型强度、流式完成、串行续期及撤销'
   responseFailure = { code: 'context_length_exceeded' };
   await assert.rejects(generate(), /上下文窗口/);
   responseFailure = undefined;
+  // 真实响应流先发 error（详情在 error 下），再发 response.failed。
+  for (const [event, status, message] of [
+    [{ type: 'error', error: { type: 'invalid_request_error', code: 'subscription_sharing_usage_limit_exceeded' } },
+      429, /已达到 ChatGPT 订阅或应用额度上限/],
+    [{ type: 'error', error: { type: 'invalid_request_error', code: 'subscription_sharing_user_not_eligible' } },
+      403, /无法使用该订阅功能/],
+    [{ type: 'response.failed', response: { error: { code: 'subscription_sharing_usage_limit_exceeded' } } },
+      429, /已达到 ChatGPT 订阅或应用额度上限/],
+  ]) {
+    streamBody = 'data: ' + JSON.stringify(event) + '\n\n';
+    await assert.rejects(generate(), { status, message });
+  }
+  streamBody = undefined;
+  await context.test('提炼只重试一次明确的短时 503 拒绝，普通回答和单次任务不重放', async () => {
+    const busy = () => Response.json({ error: { code: 'server_error' } }, { status: 503 });
+    responses.push(busy());
+    let n = replyCount;
+    assert.equal(await generate({ retryBusy: true }), '讲解');
+    assert.equal(replyCount - n, 2);
+    for (const opts of [{}, { singleAttempt: true, retryBusy: true }, { retryBusy: true }]) {
+      const attempts = opts.retryBusy && !opts.singleAttempt ? 2 : 1;
+      for (let i = 0; i < attempts; i++) responses.push(busy());
+      n = replyCount;
+      await assert.rejects(generate(opts), { status: 503, message: /HTTP 503/ });
+      assert.equal(replyCount - n, attempts);
+    }
+  });
+  await context.test('区分额度、限速、长等待、超时和流中故障，避免重复请求或泄露上游原文', async () => {
+    const stream = event => new Response('data: ' + JSON.stringify(event) + '\n\n');
+    for (const [response, status, message] of [
+      [Response.json({code:'rate_limit_exceeded'}, { status:429, headers:{'Retry-After':'12'} }), 429, /请求过于频繁.*12 秒/],
+      [Response.json({}, { status:429 }), 429, /请求受限/],
+      [Response.json({}, { status:503, headers:{'Retry-After':'60'} }), 503, /60 秒/],
+      [Response.json({error:{error:{code:'subscription_sharing_usage_unavailable'}}}, {status:503}), 503, /查询 ChatGPT 订阅额度/],
+      [Response.json({}, {status:504}), 504, /响应超时/],
+      [stream({type:'error',status_code:429,error:{message:'secret'}}), 429, /请求受限/],
+      [stream({type:'response.failed',response:{status:'failed',error:{status:403}}}), 403, /账号或工作区/],
+      [stream({type:'error',error:{message:'secret',code:'secret'}}), 502, /未提供可识别/],
+      [new Response('data: {"type":"response.output_text.delta","delta":"部分"}\n\ndata: {"type":"error","code":"server_error"}\n\n'), 503, /暂时不可用/],
+    ]) {
+      const n = replyCount;
+      responses.push(response);
+      await assert.rejects(generate({ retryBusy:true }), err => {
+        assert.equal(err.status, status);
+        assert.match(err.message, message);
+        assert.doesNotMatch(err.message, /secret/);
+        return true;
+      });
+      assert.equal(replyCount - n, 1);
+    }
+  });
+  await context.test('提炼等待重试期间取消，立即停止且不再请求', async () => {
+    const controller = new AbortController();
+    const n = replyCount;
+    responses.push({
+      ok: false, status: 503, headers: new Headers(),
+      async json() {
+        setImmediate(() => controller.abort());
+        return { error: { code: 'server_error' } };
+      },
+    });
+    await assert.rejects(generate({ retryBusy: true, signal: controller.signal }), { name: 'AbortError' });
+    assert.equal(replyCount - n, 1);
+  });
   completed = false;
   await assert.rejects(generate(), /流式回答提前断开/);
   rejectAccess = true;

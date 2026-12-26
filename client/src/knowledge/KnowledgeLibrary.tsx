@@ -4,7 +4,8 @@ import { MapDetails } from './MapDetails'
 import { zoomAround } from '../geom'
 import { branchDepths } from '../branches'
 import type { Viewport } from '../types'
-import { hasPendingSummary, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
+import { legacyFromBackup, missingLegacy } from './legacy'
+import { hasPendingSummary, restoreCollections, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
 import type { KnowledgeMap, KnowledgeNode } from './library'
 
 const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, selected, show, onRemove }: {
@@ -29,7 +30,7 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
       <div className="map-answer-wrap">
         <button aria-pressed={selected === node.id} className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}`}>
           {points.length ? <span className="map-points">
-            {points.slice(0, 2).map((point, index) => <span key={index}>{point}</span>)}
+            {points.slice(0, 3).map((point, index) => <span key={index}>{point}</span>)}
           </span> : <span className="map-placeholder">
             {generationNode === node.id ? '正在总结…' : node.content.trim() ? '待生成摘要' : '暂无讲解'}
           </span>}
@@ -59,6 +60,8 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   const viewport = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: number; x: number; y: number } | null>(null)
   const job = useMapGeneration(s => s.jobs[map.id])
+  const failed = job?.error ? map.nodes.find(item => item.id === job.nodeId && hasPendingSummary(item)) : undefined
+  const failedTitle = failed && knowledgeQuestion(failed, map.nodes.find(item => item.id === failed.parentId))
   const previousView = useRef<Viewport | null>(null)
   const node = map.nodes.find(item => item.id === selected)
   const children = useMemo(() => {
@@ -249,7 +252,11 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
         {job?.running ? <span className="map-status" role="status">正在总结 {job.finished}/{job.total}</span>
           : <button className="ghost-btn" onClick={() => void summarizeMap(map.id)}>继续生成摘要</button>}
       </div>}
-      {job?.error && <p className="knowledge-save-error" role="status">{job.error}</p>}
+      {job?.error && (!job.nodeId || failed) && <div className="knowledge-save-error map-failure" role="status">
+        {failed && <button title={failedTitle} onClick={() => show(failed.id)}>{failedTitle || '查看失败节点'}</button>}
+        <span>{job.error}</span>
+        {failed && <button className="ghost-btn" onClick={() => void summarizeMap(map.id, { ids: [failed.id] })}>只重试这条</button>}
+      </div>}
       <div className="map-area">
         <div className={`map-viewport${dragging ? ' is-dragging' : ''}${spaceHeld ? ' is-space-panning' : ''}`}
           style={{ backgroundPosition: `${view.x}px ${view.y}px` }}
@@ -283,6 +290,67 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
 
 export function KnowledgeLibrary() {
   const { maps, open, current, saveError, setOpen, select, remove } = useLibrary()
+  const [notice, setNotice] = useState('')
+  const [pending, setPending] = useState<KnowledgeMap[]>([])
+  const [fragment, setFragment] = useState(location.hash)
+  useEffect(() => {
+    const update = () => setFragment(location.hash)
+    window.addEventListener('hashchange', update)
+    return () => window.removeEventListener('hashchange', update)
+  }, [])
+  const preview = (json: string) => {
+    setPending([])
+    try {
+      const snapshots = legacyFromBackup(json)
+      const additions = missingLegacy(useLibrary.getState().maps, snapshots)
+      setPending(additions)
+      setNotice(additions.length ? `找到 ${additions.length} 条旧收藏，共 ${additions.reduce((n, m) => n + m.nodes.length, 0)} 个节点。只追加缺少的收藏，保留现有导图。` : '这些旧收藏都已保存在知识库中。')
+    } catch {
+      setNotice('未找到有效的旧版收藏，请确认使用的是保存原记录的浏览器。')
+    }
+  }
+  // Only the explicit migration link opens this read-only bridge. Never send
+  // the active library or document data to the old origin.
+  useEffect(() => {
+    const session = /^#recover-legacy=([0-9a-f-]{36})$/.exec(fragment)?.[1]
+    if (!session || location.origin !== 'http://127.0.0.1:8787') return
+    const origin = 'http://127.0.0.1:5173'
+    const frame = document.createElement('iframe')
+    const done = () => {
+      clearTimeout(timer)
+      frame.remove()
+      window.removeEventListener('message', receive)
+    }
+    const receive = (event: MessageEvent) => {
+      if (event.source !== frame.contentWindow || event.origin !== origin || event.data?.session !== session) return
+      done()
+      history.replaceState(history.state, '', location.pathname + location.search)
+      setFragment('')
+      setOpen(true)
+      const key = 'wujie-wenda:knowledge'
+      preview(JSON.stringify({ 5173: { [key]: event.data.legacy }, 8787: { [key]: localStorage.getItem(key) } }))
+    }
+    const timer = setTimeout(() => {
+      done()
+      setOpen(true)
+      setPending([])
+      setNotice('无法连接旧端口，请重新启动收藏迁移工具。')
+    }, 6000)
+    window.addEventListener('message', receive)
+    frame.hidden = true
+    frame.src = origin + '/read-' + session
+    document.body.append(frame)
+    return done
+  }, [fragment, setOpen])
+  const restore = () => {
+    try {
+      const restored = restoreCollections(pending)
+      setNotice(`已恢复 ${restored.length} 条旧收藏，现有导图已保留。可在顶部目录查看。`)
+    } catch (err) {
+      setNotice((err as Error).message)
+    }
+    setPending([])
+  }
   const [readingPdf, setReadingPdf] = useState(false)
   useEffect(() => {
     const suspend = () => {
@@ -345,6 +413,11 @@ export function KnowledgeLibrary() {
           <button className="ghost-btn" onClick={() => setOpen(false)}><Icon name="back" size={16} />返回画布</button>
         </div>
       </header>
+      {notice && <div className="knowledge-actions restore-notice">
+        <span role="status">{notice}</span>
+        {!!pending.length && <button className="ghost-btn" onClick={restore}>确认恢复</button>}
+        <button className="ghost-btn" onClick={() => { setPending([]); setNotice('') }}>{pending.length ? '取消' : '知道了'}</button>
+      </div>}
       {saveError && <p className="knowledge-save-error" role="alert">{saveError}</p>}
       {(open || readingPdf) && (map ? <MapCanvas key={map.id} map={map} /> : <div className="knowledge-empty">
         <Icon name="branch" size={34} />

@@ -1,4 +1,4 @@
-import { legacyMaps, mapId } from './legacy.ts'
+import { checkMaps, legacyMaps, mapId, missingLegacy } from './legacy.ts'
 import { create } from 'zustand'
 import { branchDepths } from '../branches.ts'
 import { completedFollowups, readConversationSnapshot, useStore } from '../store.ts'
@@ -37,20 +37,37 @@ export interface KnowledgeMap {
 
 const storageKey = 'wujie-wenda:knowledge-maps'
 const legacyKey = 'wujie-wenda:knowledge'
-function readMaps(): KnowledgeMap[] {
+function readMaps(stored: string | null): KnowledgeMap[] {
+  if (stored !== null) return checkMaps(JSON.parse(stored))
+  return legacyMaps(JSON.parse(localStorage.getItem(legacyKey) ?? '[]'))
+}
+
+const invalidLibrary = '知识库读取失败，已停止写入以保护原记录。请检查备份或刷新页面。'
+function initialLibrary() {
   try {
-    const stored = localStorage.getItem(storageKey)
-    if (stored) return JSON.parse(stored)
-    return legacyMaps(JSON.parse(localStorage.getItem(legacyKey) || '[]'))
-  } catch { return [] }
+    if (typeof localStorage === 'undefined') return { maps: [], saveError: '' }
+    const revision = localStorage.getItem(storageKey)
+    return { maps: readMaps(revision), revision, saveError: '' }
+  } catch { return { maps: [], saveError: invalidLibrary } }
+}
+
+export function restoreCollections(snapshots: KnowledgeMap[]) {
+  const { maps, saveError } = useLibrary.getState()
+  if (saveError === invalidLibrary) throw Error(invalidLibrary)
+  const additions = missingLegacy(maps, snapshots)
+  if (additions.length && !save([...maps, ...additions])) throw Error(useLibrary.getState().saveError)
+  if (!maps.length && additions.length) useLibrary.getState().select(additions[0].id)
+  return additions
 }
 
 interface Library {
   maps: KnowledgeMap[]
+  revision?: string | null
   open: boolean
   current: string | null
   saveError: string
   setOpen: (open: boolean) => void
+  openLibrary: () => void
   select: (id: string) => void
   importConversation: (focusId: string) => void
   update: (id: string, change: (map: KnowledgeMap) => KnowledgeMap) => boolean
@@ -60,13 +77,27 @@ interface Library {
 
 function save(maps: KnowledgeMap[]) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(maps))
-    useLibrary.setState({ maps, saveError: '' })
+    if (useLibrary.getState().saveError === invalidLibrary) return false
+    checkMaps(maps)
+  } catch {
+    useLibrary.setState({ saveError: '导图结构异常，未覆盖原记录。' })
+    return false
+  }
+  try {
+    const { revision } = useLibrary.getState()
+    if (revision !== undefined && localStorage.getItem(storageKey) !== revision) {
+      useLibrary.setState({ saveError: '其他页面已修改知识库，未覆盖记录。请刷新后重试。' })
+      return false
+    }
+    const serialized = JSON.stringify(maps)
+    localStorage.setItem(storageKey, serialized)
+    if (localStorage.getItem(storageKey) !== serialized) throw Error('写入未生效')
+    useLibrary.setState({ maps, revision: serialized, saveError: '' })
     return true
   } catch {
     const message = '导图保存失败，请检查浏览器存储空间。'
-    if (useLibrary.getState().open) useLibrary.setState({ saveError: message })
-    else useStore.getState().setToast(message, 'error')
+    useLibrary.setState({ saveError: message })
+    if (!useLibrary.getState().open) useStore.getState().setToast(message, 'error')
     return false
   }
 }
@@ -142,14 +173,22 @@ export function activeKnowledgeMapId() {
 }
 
 export const useLibrary = create<Library>((set, get) => ({
-  maps: readMaps(),
+  ...initialLibrary(),
   open: false,
   current: null,
-  saveError: '',
   setOpen: open => {
     const { current, maps } = get()
-    const selected = open ? current ?? maps[0]?.id ?? null : current
+    const active = activeKnowledgeMapId()
+    const selected = open
+      ? maps.some(map => map.id === current) ? current : maps.some(map => map.id === active) ? active : maps[0]?.id ?? null
+      : current
     set({ open, current: selected })
+  },
+  // 顶部「知识库」对应当前画布；恢复引用跳转前打开的窗口时仍用 setOpen，保留当时浏览的导图。
+  openLibrary: () => {
+    const { current, maps } = get()
+    const active = activeKnowledgeMapId()
+    set({ open: true, current: maps.some(map => map.id === active) ? active : maps.some(map => map.id === current) ? current : maps[0]?.id ?? null })
   },
   select: current => set({ current }),
   importConversation: focusId => {

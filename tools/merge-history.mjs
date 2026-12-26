@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util'
 import { createHash } from 'node:crypto'
-import { legacyMaps } from '../client/src/knowledge/legacy.ts'
+import { checkMaps, combineLegacy, legacyMaps, missingLegacy } from '../client/src/knowledge/legacy.ts'
 
 const prefix = 'wujie-wenda:'
 const canvas = prefix + 'question-canvas'
@@ -9,6 +9,7 @@ const active = prefix + 'active-conversation'
 const mapsKey = prefix + 'knowledge-maps'
 const legacy = prefix + 'knowledge'
 const marker = prefix + 'merged-5173'
+const legacyMarker = prefix + 'merged-legacy-v2'
 const key = id => id === 'original' ? canvas : canvas + ':' + id
 
 function read(raw) {
@@ -23,8 +24,8 @@ function read(raw) {
     return items
   }
   const chats = new Map(list(index).map(c => [c.id, c]))
-  const maps = mapsKey in raw ? list(mapsKey) : legacyMaps(list(legacy))
-  if (maps.some(m => !Array.isArray(m.nodes))) throw Error('导图格式异常，已停止合并。')
+  const maps = checkMaps(list(mapsKey))
+  const snapshots = legacyMaps(list(legacy))
   let cards = 0, marks = 0, followups = 0
   for (const name of Object.keys(raw)) {
     if (name !== canvas && !name.startsWith(canvas + ':')) continue
@@ -41,7 +42,7 @@ function read(raw) {
       chats.set(id, { id, title: first?.question || first?.sourceText || first?.title || '恢复的对话' })
     }
   }
-  return { chats, maps, stats: { chats: chats.size, cards, marks, followups, maps: maps.length,
+  return { chats, maps, snapshots, stats: { chats: chats.size, cards, marks, followups, maps: maps.length,
     nodes: maps.reduce((n, m) => n + m.nodes.length, 0) } }
 }
 
@@ -50,12 +51,26 @@ export function mergeHistory(source, target) {
   const digest = createHash('sha256').update(JSON.stringify(Object.entries(source).sort())).digest('hex')
   const result = (writes, conflicts = 0) => ({ writes, conflicts, source: from.stats, target: into.stats,
     merged: read({ ...target, ...writes }).stats })
-  if (target[marker] === digest || (!from.chats.size && !from.maps.length)) return result({})
+  const legacyDigest = createHash('sha256').update(JSON.stringify([target[legacy], source[legacy]])).digest('hex')
+  const finish = (writes, maps, conflicts) => {
+    const old = combineLegacy(into.snapshots, from.snapshots)
+    if (old.length && target[legacyMarker] !== legacyDigest) {
+      const added = missingLegacy(maps, old)
+      maps = maps.concat(added)
+      writes[legacyMarker] = legacyDigest
+    }
+    if (!equal(maps, into.maps)) writes[mapsKey] = JSON.stringify(checkMaps(maps))
+    const plan = result(writes, conflicts)
+    return { ...plan, legacyCount: old.length, recovered: maps.length - byId.size }
+  }
+  const byId = new Map(into.maps.map(m => [m.id, m]))
+  // A v1 receipt covers the current maps and chats only. Repair the omitted collections
+  // without replaying chats that the reader may have edited or removed since migration.
+  if (target[marker] === digest || (!from.chats.size && !from.maps.length)) return finish({}, into.maps, 0)
   const writes = {}
   const ids = new Map()
   const reserved = new Set([...into.chats.keys(), ...from.chats.keys(), target[active],
     ...[...into.maps, ...from.maps].filter(m => m.id.startsWith('chat:')).map(m => m.id.slice(5))])
-  const byId = new Map(into.maps.map(m => [m.id, m]))
   const fromMaps = new Map(from.maps.map(m => [m.id, m]))
   const unique = (id, exists) => {
     let next = '5173-' + id
@@ -90,8 +105,7 @@ export function mergeHistory(source, target) {
     byId.set(next.id, next)
   }
   if (into.chats.size) writes[index] = JSON.stringify([...into.chats.values()])
-  if (byId.size) writes[mapsKey] = JSON.stringify([...byId.values()])
   if (!target[active] && source[active] && from.chats.has(source[active])) writes[active] = ids.get(source[active]) ?? source[active]
   writes[marker] = digest
-  return result(writes, conflicts)
+  return finish(writes, [...byId.values()], conflicts)
 }

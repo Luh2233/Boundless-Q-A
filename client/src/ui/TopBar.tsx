@@ -84,7 +84,7 @@ export function TopBar() {
       {doc && <span className="doc-name">{doc.title}</span>}
 
       <div className="topbar-right">
-        <button className="pill-btn" onClick={() => useLibrary.getState().setOpen(true)}><Icon name="library" />知识库</button>
+        <button className="pill-btn" onClick={() => useLibrary.getState().openLibrary()}><Icon name="library" />知识库</button>
         <div className="dropdown" ref={historyRef}>
           <button className="pill-btn" aria-expanded={historyOpen} onClick={() => toggleMenu('history')}><Icon name="chat" />对话<Icon name="down" size={13} /></button>
           {historyOpen && (

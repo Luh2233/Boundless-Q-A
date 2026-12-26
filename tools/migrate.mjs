@@ -10,6 +10,7 @@ const host = '127.0.0.1'
 const origin = 'http://127.0.0.1:8787'
 const old = 'http://127.0.0.1:5173'
 const session = randomUUID()
+const collectionsOnly = process.argv.includes('--collections')
 const dir = join(homedir(), '.wujie', 'backups')
 const html = await readFile(new URL('migrate.html', import.meta.url), 'utf8')
 const script = await readFile(new URL('migration-ui.mjs', import.meta.url), 'utf8')
@@ -26,6 +27,10 @@ async function handle(req, res) {
   }
   if (req.headers.host !== host + ':' + req.socket.localPort) return send('text/plain', '', 403)
   if (req.method === 'GET') {
+    if (collectionsOnly && req.url === '/migration-ui.mjs') {
+      return send('text/javascript', `if (parent !== window) parent.postMessage({ session: '${session}',
+        legacy: localStorage.getItem('wujie-wenda:knowledge') }, '${origin}')`)
+    }
     if (req.url === '/migration-ui.mjs') return send('text/javascript', script.replaceAll('SESSION_ID', session))
     if (source && req.url === '/read-' + session) return send('text/html', bridge)
     if (!source && req.url === '/merge') return send('text/html', html)
@@ -53,7 +58,7 @@ async function handle(req, res) {
     send('application/json', JSON.stringify({ error: '未改动浏览器数据。' + error.message }), 400)
   }
 }
-for (const port of [8787, 5173]) {
+for (const port of collectionsOnly ? [5173] : [8787, 5173]) {
   const server = createServer(handle)
   servers.push(server)
   server.on('error', err => {
@@ -62,6 +67,10 @@ for (const port of [8787, 5173]) {
     process.exitCode = 1
   })
   server.listen(port, host, () => {
+    if (collectionsOnly) {
+      console.log('用原浏览器预览旧收藏，临时入口两分钟后自动关闭。', origin + '/#recover-legacy=' + session)
+      setTimeout(() => server.close(), 120_000).unref()
+    }
     if (servers.length === 2 && servers.every(s => s.listening) && port === 5173)
       console.log('请用保存原记录的浏览器打开 ' + origin + '/merge，完成后按 Ctrl+C 退出。')
   })
