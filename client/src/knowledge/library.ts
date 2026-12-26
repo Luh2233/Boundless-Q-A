@@ -238,9 +238,17 @@ export const useLibrary = create<Library>((set, get) => ({
     const focusId = map.focusId && branch.has(map.focusId) ? undefined : map.focusId
     if (!get().update(id, current => ({ ...current, nodes, excludedIds, focusId }))) return false
     const job = activeJobs.get(id)
-    for (const key of branch.keys()) job?.targets.delete(key)
-    if (!nodes.some(hasPendingSummary) || (job && !nodes.some(node => job.targets.has(node.id) && hasPendingSummary(node)))) {
-      clearGeneration(id)
+    for (const key of branch.keys()) {
+      cancelUpdate(id, key)
+      job?.targets.delete(key)
+    }
+    if (!nodes.some(hasPendingSummary)) clearGeneration(id)
+    else if (job && !nodes.some(node => job.targets.has(node.id) && hasPendingSummary(node))) {
+      job.controller.abort()
+      activeJobs.delete(id)
+      useMapGeneration.setState(({ jobs }) => ({
+        jobs: { ...jobs, [id]: { ...jobs[id], running: false, nodeId: undefined, error: undefined } },
+      }))
     }
     return true
   },
@@ -274,7 +282,7 @@ export function startKnowledgeSync() {
   })
   if (restored.some((map, index) => map !== maps[index])) save(restored)
 
-  return useStore.subscribe((state, previous) => {
+  const unsubscribe = useStore.subscribe((state, previous) => {
     const switched = state.doc !== previous.doc || state.conversationId !== previous.conversationId
     if (!switched && state.answerVersion === previous.answerVersion) return
     const id = mapId(state.doc?.id, state.conversationId)
@@ -289,12 +297,17 @@ export function startKnowledgeSync() {
       summarizeChanges(map, updated.nodes, true)
     }
   })
+  return () => {
+    unsubscribe()
+    for (const id of updates.keys()) cancelUpdate(id)
+  }
 }
 
 interface Job {
   running: boolean
   total: number
   finished: number
+  failures: ReadonlyMap<string, string>
   nodeId?: string
   error?: string
 }
@@ -302,7 +315,36 @@ interface Job {
 export const useMapGeneration = create<{ jobs: Record<string, Job> }>(() => ({ jobs: {} }))
 const activeJobs = new Map<string, { controller: AbortController; targets: Map<string, boolean> }>()
 
+// Keep the snapshot current immediately, but coalesce successive follow-ups
+// independently per node. Manual work supersedes its own timer only.
+const updates = new Map<string, Map<string, ReturnType<typeof setTimeout>>>()
+
+function cancelUpdate(id: string, nodeId?: string) {
+  const timers = updates.get(id)
+  if (!timers) return
+  if (nodeId === undefined) {
+    for (const timer of timers.values()) clearTimeout(timer)
+    updates.delete(id)
+  } else {
+    clearTimeout(timers.get(nodeId))
+    timers.delete(nodeId)
+    if (!timers.size) updates.delete(id)
+  }
+}
+
+function scheduleUpdate(id: string, nodeId: string) {
+  activeJobs.get(id)?.targets.delete(nodeId)
+  cancelUpdate(id, nodeId)
+  const timers = updates.get(id) ?? new Map()
+  updates.set(id, timers)
+  timers.set(nodeId, setTimeout(() => {
+    cancelUpdate(id, nodeId)
+    void summarizeMap(id, { automatic: true, ids: [nodeId] })
+  }, 1000))
+}
+
 function clearGeneration(id: string) {
+  cancelUpdate(id)
   activeJobs.get(id)?.controller.abort()
   activeJobs.delete(id)
   useMapGeneration.setState(({ jobs }) => {
@@ -314,9 +356,14 @@ function clearGeneration(id: string) {
 
 function summarizeChanges(map: KnowledgeMap, nodes: KnowledgeNode[], automatic: boolean) {
   // syncMap keeps saved nodes in place and appends new branches.
-  const changed = nodes.filter((node, i) => hasPendingSummary(node) &&
-    (!map.nodes[i] || !sameMaterial(map.nodes[i], node)))
-  if (changed.length) void summarizeMap(map.id, { automatic, ids: changed.map(node => node.id) })
+  const ids: string[] = []
+  nodes.forEach((node, i) => {
+    const previous = map.nodes[i]
+    if (!hasPendingSummary(node) || (previous && sameMaterial(previous, node))) return
+    if (automatic && previous) scheduleUpdate(map.id, node.id)
+    else ids.push(node.id)
+  })
+  if (ids.length) void summarizeMap(map.id, { automatic, ids })
 }
 
 const plainQuestion = (question: string) => question.trim().replace(/^#{1,6}\s+/, '').trim()
@@ -344,6 +391,7 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
   // A manual batch cannot authorize later automatic additions in subscription mode.
   const targets = active?.targets ?? new Map<string, boolean>()
   for (const target of ids ?? map.nodes.filter(hasPendingSummary).map(node => node.id)) {
+    if (!automatic) cancelUpdate(id, target)
     targets.set(target, automatic)
   }
   if (active) return
@@ -352,8 +400,9 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
   if (!total) return
   const controller = new AbortController()
   activeJobs.set(id, { controller, targets })
-  const job: Job = { running: true, total, finished: 0 }
-  const publish = () => useMapGeneration.setState(state => ({ jobs: { ...state.jobs, [id]: { ...job } } }))
+  const failures = new Map(useMapGeneration.getState().jobs[id]?.failures)
+  const job: Job = { running: true, total, finished: 0, failures }
+  const publish = () => useMapGeneration.setState(state => ({ jobs: { ...state.jobs, [id]: { ...job, failures: new Map(failures) } } }))
   try {
     publish()
     const { mode, hasKey } = await getConfig()
@@ -366,6 +415,7 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
       if (!node) break
       job.total = job.finished + pending.length
       job.nodeId = node.id
+      failures.delete(node.id)
       publish()
       const parent = current.nodes.find(item => item.id === node.parentId)
       const question = knowledgeQuestion(node, parent)
@@ -374,7 +424,17 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
         rewriteQuestion: !node.reviewQuestion && question === plainQuestion(node.question),
         questionOnly: false, automatic: targets.get(node.id), expectedMode: mode, purpose: 'mindmap',
       }, controller.signal).catch(error => {
-        if (targets.has(node.id)) throw error
+        if (controller.signal.aborted) return null
+        const latest = useLibrary.getState().maps.find(m => m.id === id)?.nodes.find(n => n.id === node.id)
+        if (!latest) return null
+        // A quota or connection failure still stops the batch if follow-ups
+        // arrived during the request. Validation errors belong to one snapshot.
+        if (error.status !== 413 && error.status !== 422) throw error
+        if (latest === node && targets.has(node.id)) {
+          failures.set(node.id, error.message)
+          targets.delete(node.id)
+          job.finished++
+        }
         return null
       })
       if (controller.signal.aborted) return
@@ -394,11 +454,22 @@ export async function summarizeMap(id: string, { automatic = false, ids }: { aut
       job.finished++
     }
   } catch (error) {
-    if (!controller.signal.aborted && (!job.nodeId || targets.has(job.nodeId))) job.error = (error as Error).message
+    if (!controller.signal.aborted) {
+      cancelUpdate(id)
+      job.error = (error as Error).message
+      if (job.nodeId) failures.set(job.nodeId, job.error)
+    }
   } finally {
     if (activeJobs.get(id)?.controller === controller) {
       activeJobs.delete(id)
       job.running = false
+      const nodes = useLibrary.getState().maps.find(item => item.id === id)?.nodes ?? []
+      const pending = new Set(nodes.filter(hasPendingSummary).map(node => node.id))
+      for (const key of failures.keys()) if (!pending.has(key)) failures.delete(key)
+      if (!job.error) {
+        job.nodeId = failures.keys().next().value
+        if (job.nodeId) job.error = failures.get(job.nodeId)
+      }
       publish()
     }
   }

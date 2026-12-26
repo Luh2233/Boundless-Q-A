@@ -179,6 +179,6 @@ export async function summarizeKnowledge(node: ReviewRequest, signal?: AbortSign
     throw Object.assign(new Error(result?.error || '提炼服务没有正常响应，请稍后重试。'), { status: res.ok ? 503 : res.status })
   }
   const points = Array.isArray(result.points) ? result.points.filter(p => typeof p === 'string' && p.trim()) : []
-  if (!node.questionOnly && !points.length) throw new Error('未收到复习要点，请重试。')
+  if (!node.questionOnly && !points.length) throw Object.assign(new Error('未收到复习要点，请重试。'), { status: 422 })
   return { points, evidence: result.evidence, reviewQuestion: typeof result.reviewQuestion === 'string' ? result.reviewQuestion : undefined }
 }

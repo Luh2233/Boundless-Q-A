@@ -33,6 +33,7 @@ Object.assign(globalThis, {
 })
 test.beforeEach(() => {
   saved.clear()
+  useMapGeneration.setState({ jobs: {} })
   useStore.setState(useStore.getInitialState(), true)
   useLibrary.setState(useLibrary.getInitialState(), true)
 })
@@ -266,6 +267,7 @@ test('按原始轮次保留真实选段，重复语句、旧数据和错位文�
 })
 
 test('重复导入、刷新和切换零新增提炼，新增两级和追问按变更提炼，关窗后手写分支仍保留', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const requests: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/config') return Response.json({ mode: 'api', hasKey: true })
@@ -300,6 +302,7 @@ test('重复导入、刷新和切换零新增提炼，新增两级和追问按�
   const followups = [{ q: '追问', a: '补充' }, { q: '失败', a: '错误', failed: true }]
   sync({ '1': root, '2': { ...child, followups }, '3': { ...leaf, followups } })
   await tick()
+  t.mock.timers.tick(1000)
   sync({ '1': root })
   lib().importConversation('1')
   await tick()
@@ -557,4 +560,138 @@ test('待更新时保留可读旧摘要，订阅不在后台请求，失败后�
   assert.equal(current().needsReview,false)
   assert.deepEqual(current().evidence,[[2]])
   assert.equal(count,2)
+})
+
+test('多条摘要校验失败时继续处理后续节点，单条重试保留其他失败和旧摘要', async t => {
+  const id = 'chat:partial'
+  const nodes = ['1', '2', '3', '4'].map(question => ({
+    id: question, parentId: null, question, content: '正文', excerpt: '', followups: [],
+    points: question === '1' ? '旧摘要' : '', needsReview: question === '1',
+  }))
+  useLibrary.setState({ maps: [{ id, title: '测试', nodes }] })
+  const job = () => useMapGeneration.getState().jobs[id]
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/config') return Response.json({ mode: 'chatgpt' })
+    const { question } = JSON.parse(String(init.body))
+    calls.push(question)
+    if (calls.length <= 2) return Response.json({ error: '不可用' }, { status: question === '1' ? 422 : 413 })
+    if (calls.length === 3) return Response.json({ points: [] })
+    return Response.json({ points: ['新摘要'] })
+  })
+  await summarizeMap(id)
+  assert.deepEqual(calls, ['1', '2', '3', '4'])
+  assert.deepEqual(useLibrary.getState().maps[0].nodes.map(n => n.points), ['旧摘要', '', '', '新摘要'])
+  assert.deepEqual([...job().failures.keys()], ['1', '2', '3'])
+  await summarizeMap(id, { ids: ['1'] })
+  assert.deepEqual([...job().failures.keys()], ['2', '3'])
+  assert.equal(job().nodeId, '2')
+  await summarizeMap(id)
+  assert.deepEqual(calls, ['1', '2', '3', '4', '1', '2', '3'])
+  assert.equal(job().failures.size, 0)
+  assert.equal(job().error, undefined)
+})
+
+test('授权、配额和服务故障停止整批，不继续调用其余节点', async t => {
+  let status = 0
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/config') return Response.json({ mode: 'chatgpt' })
+    calls++
+    return Response.json({ error: '暂不可用' }, { status })
+  })
+  for (status of [401, 403, 409, 429, 502, 503, 504]) {
+    const id = 'chat:' + status
+    const nodes = ['1', '2'].map(question => ({
+      id: question, parentId: null, question, content: '正文', excerpt: '', followups: [], points: '',
+    }))
+    useLibrary.setState({ maps: [{ id, title: '测试', nodes }] })
+    calls = 0
+    await summarizeMap(id)
+    assert.equal(calls, 1)
+    assert.equal(useMapGeneration.getState().jobs[id].error, '暂不可用')
+  }
+})
+
+test('连续追问实时同步，只提炼最终版本，手动重试和删除取消定时请求', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const id = 'chat:batch'
+  const root = card('1')
+  const lib = useLibrary.getState
+  const current = () => lib().maps[0].nodes[0]
+  useStore.setState({ conversationId: 'batch', cards: { 1: root } })
+  useLibrary.setState({ maps: [{ id, title: '测试', nodes: [
+    { id: '1', parentId: null, question: '1', content: '正文', excerpt: '', followups: [], points: '旧摘要' },
+  ] }] })
+  const calls: number[] = []
+  let configs = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/config') { configs++; return Response.json({ mode: 'api', hasKey: true }) }
+    calls.push(JSON.parse(String(init.body)).followups.at(-1).n)
+    return Response.json({ points: ['新摘要'] })
+  })
+  t.after(startKnowledgeSync())
+  const add = (n: number) => useStore.setState(s => ({
+    cards: { 1: { ...root, followups: Array.from({ length: n }, (_, i) => ({ q: '追问' + i, a: '答' + i })) } },
+    answerVersion: s.answerVersion + 1,
+  }))
+  for (const n of [1, 2, 3]) {
+    add(n)
+    t.mock.timers.tick(700)
+    await tick()
+    assert.equal(current().followups.length, n)
+    assert.equal(current().points, '旧摘要')
+    assert.equal(configs, 0)
+  }
+  t.mock.timers.tick(300)
+  await tick()
+  assert.deepEqual(calls, [3])
+  assert.equal(current().points, '新摘要')
+  add(4)
+  await summarizeMap(id)
+  add(5)
+  lib().remove(id)
+  t.mock.timers.tick(2000)
+  await tick()
+  assert.deepEqual(calls, [3, 4])
+  assert.equal(configs, 2)
+})
+
+test('提炼途中追加追问，拒收旧响应，订阅不沿用授权，额度不足取消排队更新', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const lib = useLibrary.getState
+  const root = card('1')
+  let mode = 'api'
+  let calls = 0
+  let reply: (value: Response) => void
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/config') return Response.json({ mode, hasKey: true })
+    if (++calls === 1) return new Promise<Response>(resolve => { reply = resolve })
+    return Response.json({ points: ['最新摘要'] })
+  })
+  for (const scenario of ['api', 'chatgpt', 'quota']) {
+    calls = 0
+    mode = scenario === 'chatgpt' ? scenario : 'api'
+    const id = 'chat:' + scenario
+    useStore.setState({ conversationId: scenario, cards: { 1: root } })
+    useLibrary.setState({ maps: [{ id, title: '测试', nodes: [
+      { id: '1', parentId: null, question: '1', content: '正文', excerpt: '', followups: [], points: '' },
+    ] }] })
+    const stop = startKnowledgeSync()
+    const task = summarizeMap(id)
+    await tick()
+    useStore.setState(s => ({
+      cards: { 1: { ...root, followups: [{ q: '补充', a: '新材料' }] } },
+      answerVersion: s.answerVersion + 1,
+    }))
+    reply!(scenario === 'quota' ? Response.json({ error: '额度不足' }, { status: 429 }) : Response.json({ points: ['过期'] }))
+    await task
+    assert.equal(lib().maps[0].nodes[0].points, '')
+    t.mock.timers.tick(1000)
+    await tick()
+    assert.equal(calls, scenario === 'api' ? 2 : 1)
+    assert.equal(lib().maps[0].nodes[0].points, scenario === 'api' ? '最新摘要' : '')
+    if (scenario === 'quota') assert.equal(useMapGeneration.getState().jobs[id].error, '额度不足')
+    stop()
+  }
 })

@@ -8,11 +8,12 @@ import { legacyFromBackup, missingLegacy } from './legacy'
 import { hasPendingSummary, restoreCollections, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
 import type { KnowledgeMap, KnowledgeNode } from './library'
 
-const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, selected, show, onRemove }: {
+const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, failures, selected, show, onRemove }: {
   node: KnowledgeNode
   parent?: KnowledgeNode
   branchesByParent: Map<string | null, KnowledgeNode[]>
   generationNode?: string
+  failures?: ReadonlyMap<string, string>
   selected: string | null
   show: (id: string) => void
   onRemove: (node: KnowledgeNode) => void
@@ -21,6 +22,12 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
   const branches = branchesByParent.get(node.id) ?? []
   const points = node.points.split('\n').filter(line => line.trim())
   const question = knowledgeQuestion(node, parent)
+  const failure = hasPendingSummary(node) && failures?.get(node.id)
+  let status = ''
+  if (generationNode === node.id) status = '正在总结…'
+  else if (failure) status = '生成失败'
+  else if (node.needsReview) status = '待更新'
+  else if (!points.length) status = node.content.trim() ? '待生成摘要' : '暂无讲解'
   return (
     <li className="map-branch" data-map-node={node.id} data-selected={selected === node.id || undefined}>
       <div className="map-question">
@@ -28,12 +35,10 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
         <h4>{question}</h4>
       </div>
       <div className="map-answer-wrap">
-        <button title={node.needsReview ? '已保留上次摘要，有新的讲解待提炼' : undefined} aria-pressed={selected === node.id} className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}`}>
-          {node.needsReview && <span className="map-status">待更新</span>}
-          {points.length ? <span className="map-points">
+        <button title={failure || (node.needsReview ? '已保留上次摘要，有新的讲解待提炼' : undefined)} aria-pressed={selected === node.id} className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}${status && `，${status}`}`}>
+          {status && <span className={failure ? 'map-status is-failed' : 'map-status'}>{status}</span>}
+          {points.length > 0 && <span className="map-points">
             {points.slice(0, 3).map((point, index) => <span key={index}>{point}</span>)}
-          </span> : <span className="map-placeholder">
-            {generationNode === node.id ? '正在总结…' : node.content.trim() ? '待生成摘要' : '暂无讲解'}
           </span>}
         </button>
         <button className="map-delete" title="从知识库删除此分支" aria-label={`删除分支：${question}`}
@@ -47,7 +52,7 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
       </div>
       {!collapsed && branches.length > 0 && (
         <ul className="map-children">{branches.map(child => <MapBranch key={child.id} node={child} parent={node}
-          branchesByParent={branchesByParent} generationNode={generationNode} selected={selected} show={show} onRemove={onRemove} />)}</ul>
+          branchesByParent={branchesByParent} generationNode={generationNode} failures={failures} selected={selected} show={show} onRemove={onRemove} />)}</ul>
       )}
     </li>
   )
@@ -61,7 +66,10 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   const viewport = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: number; x: number; y: number } | null>(null)
   const job = useMapGeneration(s => s.jobs[map.id])
-  const failed = job?.error ? map.nodes.find(item => item.id === job.nodeId && hasPendingSummary(item)) : undefined
+  const failures = map.nodes.filter(item => job?.failures.has(item.id) && hasPendingSummary(item))
+  const batchError = !job?.nodeId && job?.error
+  const failed = batchError ? undefined : failures.find(item => item.id === job?.nodeId) ?? failures[0]
+  const error = failed ? job?.failures.get(failed.id) : batchError
   const failedTitle = failed && knowledgeQuestion(failed, map.nodes.find(item => item.id === failed.parentId))
   const previousView = useRef<Viewport | null>(null)
   const node = map.nodes.find(item => item.id === selected)
@@ -253,9 +261,9 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
         {job?.running ? <span className="map-status" role="status">正在总结 {job.finished}/{job.total}</span>
           : <button className="ghost-btn" onClick={() => void summarizeMap(map.id)}>继续生成摘要</button>}
       </div>}
-      {job?.error && (!job.nodeId || failed) && <div className="knowledge-save-error map-failure" role="status">
+      {!job?.running && error && <div className="knowledge-save-error map-failure" role="status">
         {failed && <button title={failedTitle} onClick={() => show(failed.id)}>{failedTitle || '查看失败节点'}</button>}
-        <span>{job.error}</span>
+        <span>{failed && failures.length > 1 && `${failures.length} 条生成失败 · `}{error}</span>
         {failed && <button className="ghost-btn" onClick={() => void summarizeMap(map.id, { ids: [failed.id] })}>只重试这条</button>}
       </div>}
       <div className="map-area">
@@ -273,7 +281,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           }}>
           <ul className="map-roots" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
             {(children.get(null) ?? []).map(root => <MapBranch key={root.id} node={root}
-              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} selected={selected} show={show} onRemove={removeBranch} />)}
+              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} failures={job?.failures} selected={selected} show={show} onRemove={removeBranch} />)}
           </ul>
         </div>
         <div className="map-navigation" role="group" aria-label="导图视图">

@@ -58,3 +58,26 @@ test('同一摄氏温度的符号和中文单位等价，数值变化仍要拦�
   assert.deepEqual(parseKnowledge('- [0] 37 ℃',plan).points,['37 ℃']);
   assert.throws(() => parseKnowledge('- [0] 38 °C',plan), /数值或单位/);
 });
+
+test('短问答省略空白背景、重复问题和追问规则，保留原始答案和校验要求', () => {
+  const plan = prepareKnowledge({...body, excerpt:'', followups:[]}, {input:Infinity});
+  assert.deepEqual(JSON.parse(plan.messages[1].content), {question:body.question, content:body.content});
+  assert.doesNotMatch(plan.messages[0].content, /追问|上级|background|kind/);
+  assert.throws(() => parseKnowledge('- [1] 错引', plan), {status:422});
+  assert.throws(() => parseKnowledge('- [0] 平均为 23 分钟。', plan), {status:422});
+});
+
+test('精简请求保留不同的原问题、分支来源、追问编号与条件，旧接口仍可补全问句', () => {
+  const data = {...body, originalQuestion:'这个呢？', rewriteQuestion:true, background:{
+    topics:['调查','时长'], first:'时长', source:[{selected:true,q:'哪一组？',a:'夜班组'}],
+  }};
+  const plan = prepareKnowledge(data, {input:Infinity});
+  const payload = JSON.parse(plan.messages[1].content);
+  assert.deepEqual(payload.background, {topics:data.background.topics, source:data.background.source});
+  assert.equal(payload.originalQuestion,data.originalQuestion);
+  assert.deepEqual(payload.followups,body.followups);
+  assert.match(plan.messages[0].content,/selected/);
+  const legacy = prepareKnowledge({...data,questionOnly:true},{input:Infinity});
+  assert.equal(legacy.review,false);
+  assert.match(legacy.messages[0].content,/只返回补全后的问题行/);
+});
