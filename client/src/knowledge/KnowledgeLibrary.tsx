@@ -1,17 +1,17 @@
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Icon } from '../ui/Icon'
-import {listDocs} from '../api'
-import { Markdown } from '../cards/Markdown'
+import { MapDetails } from './MapDetails'
 import { zoomAround } from '../geom'
 import type { Viewport } from '../types'
 import { hasPendingSummary, knowledgeQuestion, summarizeMap, useLibrary, useMapGeneration } from './library'
 import type { KnowledgeMap, KnowledgeNode } from './library'
 
-const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, show }: {
+const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, generationNode, selected, show }: {
   node: KnowledgeNode
   parent?: KnowledgeNode
   branchesByParent: Map<string | null, KnowledgeNode[]>
   generationNode?: string
+  selected: string | null
   show: (id: string) => void
 }) {
   const [collapsed, setCollapsed] = useState(false)
@@ -19,13 +19,13 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
   const points = node.points.split('\n').filter(line => line.trim())
   const question = knowledgeQuestion(node, parent)
   return (
-    <li className="map-branch" data-map-node={node.id}>
+    <li className="map-branch" data-map-node={node.id} data-selected={selected === node.id || undefined}>
       <div className="map-question">
         {node.excerpt && <p title={node.excerpt}>{node.excerpt}</p>}
         <h4>{question}</h4>
       </div>
       <div className="map-answer-wrap">
-        <button className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}`}>
+        <button aria-pressed={selected === node.id} className="map-answer" onClick={() => show(node.id)} aria-label={`查看回答：${question}`}>
           {points.length ? <span className="map-points">
             {points.slice(0, 2).map((point, index) => <span key={index}>{point}</span>)}
           </span> : <span className="map-placeholder">
@@ -34,65 +34,18 @@ const MapBranch = memo(function MapBranch({ node, parent, branchesByParent, gene
         </button>
         {branches.length > 0 && <button className="map-toggle"
           aria-expanded={!collapsed} aria-label={collapsed ? '展开追问分支' : '折叠追问分支'}
-          onClick={() => setCollapsed(value => !value)}>{collapsed ? '+' + branches.length : '−'}</button>}
+          onClick={event => {
+            if (!collapsed && event.currentTarget.closest('li')?.querySelector('ul [data-selected]')) show(node.id)
+            setCollapsed(value => !value)
+          }}><Icon name={collapsed ? 'plus' : 'minus'} size={15} />{collapsed && branches.length}</button>}
       </div>
       {!collapsed && branches.length > 0 && (
         <ul className="map-children">{branches.map(child => <MapBranch key={child.id} node={child} parent={node}
-          branchesByParent={branchesByParent} generationNode={generationNode} show={show} />)}</ul>
+          branchesByParent={branchesByParent} generationNode={generationNode} selected={selected} show={show} />)}</ul>
       )}
     </li>
   )
 })
-
-function MapDetails({ map, node, onClose }: { map: KnowledgeMap; node: KnowledgeNode; onClose: () => void }) {
-  const [missing,setMissing]=useState(false)
-  useEffect(()=>{
-    let live=true
-    if(map.id.startsWith('pdf:'))void listDocs().then(docs=>{
-      if(live)setMissing(!docs.some(d=>'pdf:'+d.id===map.id))
-    }).catch(()=>{})
-    return ()=>{live=false}
-  },[map.id])
-  const update = useLibrary(s => s.update)
-  const title = knowledgeQuestion(node, map.nodes.find(item => item.id === node.parentId))
-  const [editing, setEditing] = useState(false)
-  return (
-    <aside className="map-details" aria-label="回答详情">
-      <div className="knowledge-section-head">
-        <h3>{title}</h3>
-        <button className="ghost-btn" onClick={onClose}>关闭</button>
-      </div>
-      {editing ? <form onSubmit={event => {
-        event.preventDefault()
-        const values = new FormData(event.currentTarget)
-        const question = String(values.get('question') ?? '').trim()
-        const points = String(values.get('points') ?? '').trim()
-        if (question && update(map.id, item => ({
-          ...item, nodes: item.nodes.map(entry => entry.id === node.id
-            ? { ...entry, reviewQuestion: question, points, editedPoints: entry.editedPoints || points !== node.points } : entry),
-        }))) setEditing(false)
-      }}>
-        <label htmlFor="map-edit-question">问题</label>
-        <textarea id="map-edit-question" name="question" rows={2} defaultValue={title} required />
-        <label htmlFor="map-edit-points">摘要</label>
-        <textarea id="map-edit-points" name="points" rows={4} defaultValue={node.points} />
-        <div className="knowledge-actions">
-          <button className="ghost-btn" type="submit">保存</button>
-          <button className="ghost-btn" type="button" onClick={() => setEditing(false)}>取消</button>
-        </div>
-      </form> : <>
-        {node.points && <Markdown source={node.points.split('\n').filter(Boolean).map(line => '- ' + line).join('\n')} />}
-        <button className="ghost-btn" onClick={() => setEditing(true)}>编辑问题和摘要</button>
-      </>}
-      <details className="map-original">
-        <summary>完整讲解与追问</summary>
-        {missing && <p>原 PDF 已删除，保留讲解与引用摘录。</p>}
-        <Markdown unavailable={missing} report={node.report} source={node.content || '导入时尚无完整讲解。'} />
-        {node.followups.map((entry, index) => <div key={index}><h4>{entry.q}</h4><Markdown unavailable={missing} source={entry.a} report={entry.report} /></div>)}
-      </details>
-    </aside>
-  )
-}
 
 function MapCanvas({ map }: { map: KnowledgeMap }) {
   const [selected, setSelected] = useState<string | null>(null)
@@ -102,7 +55,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   const viewport = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: number; x: number; y: number } | null>(null)
   const job = useMapGeneration(s => s.jobs[map.id])
-  const remove = useLibrary(s => s.remove)
+  const previousView = useRef<Viewport | null>(null)
   const node = map.nodes.find(item => item.id === selected)
   const children = useMemo(() => {
     const ids = new Set(map.nodes.map(item => item.id))
@@ -115,6 +68,17 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
     }
     return branches
   }, [map.nodes])
+  const show = (id: string) => {
+    previousView.current ??= view
+    manualView.current = true
+    setSelected(id)
+  }
+  const closeDetails = () => {
+    if (previousView.current) setView(previousView.current)
+    previousView.current = null
+    setSelected(null)
+    viewport.current?.focus({ preventScroll: true })
+  }
   const reveal = (element: Element) => {
     const frame = viewport.current?.getBoundingClientRect()
     if (!frame?.width || !frame.height) return
@@ -136,7 +100,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
     let x = Math.max(0, (frame.clientWidth - tree.offsetWidth) / 2 - tree.offsetLeft)
     let y = Math.max(0, (frame.clientHeight - tree.offsetHeight) / 2 - tree.offsetTop)
     if (focusId) {
-      const item = tree.querySelector(`[data-map-node="${CSS.escape(focusId)}"] .map-question`)
+      const item = tree.querySelector(`[data-map-node="${CSS.escape(focusId)}"] > .map-answer-wrap`)
       if (item) {
         const box = item.getBoundingClientRect()
         const bounds = tree.getBoundingClientRect()
@@ -148,15 +112,41 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
     setView({ x, y, scale: 1 })
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = viewport.current
     if (!element) return
-    const observer = new ResizeObserver(() => {
-      if (!manualView.current) resetView(map.focusId)
-    })
+    const fit = () => {
+      if (!selected) {
+        if (!manualView.current) resetView(map.focusId)
+        return
+      }
+      const branch = element.querySelector<HTMLElement>('[data-selected]')
+      const q = branch?.querySelector('.map-question')?.getBoundingClientRect()
+      const a = branch?.querySelector('.map-answer')?.getBoundingClientRect()
+      if (!q || !a || !element.clientWidth || !a.height) return
+      const box = element.getBoundingClientRect()
+      const width = a.right - q.left
+      const height = Math.max(a.height, q.height)
+      const ratio = Math.min(1, (box.width - 32) / width, (box.height - 32) / height)
+      const tree = element.firstElementChild as HTMLElement
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(tree).transform)
+      const scale = Math.max(.25, matrix.a * ratio)
+      const offset = tree.offsetLeft
+      const dx = (q.left - box.left - offset - matrix.e + width / 2) / matrix.a
+      const dy = (a.top - box.top - tree.offsetTop - matrix.f + a.height / 2) / matrix.a
+      const clamp = (v: number, size: number, span: number) => {
+        const pad = span * scale / matrix.a / 2 + 16
+        return Math.max(pad, Math.min(v, size - pad))
+      }
+      const x = clamp(q.left - box.left + width / 2, box.width, width)
+      const y = clamp(a.top - box.top + a.height / 2, box.height, height)
+      setView({ x: x - offset - dx * scale, y: y - tree.offsetTop - dy * scale, scale })
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [map.focusId])
+  }, [map.focusId, selected])
 
   useEffect(() => {
     const element = viewport.current
@@ -234,24 +224,23 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
   }
 
   return (
-    <section className="knowledge-map" aria-label="思维导图">
-      <header className="map-toolbar">
-        <h3 title={map.title}>{map.title}</h3>
-        <div className="knowledge-actions">
-          {job?.running ? <span className="map-status" role="status">正在总结 {job.finished}/{job.total}</span>
-            : map.nodes.some(hasPendingSummary) && <button className="ghost-btn" onClick={() => void summarizeMap(map.id)}>继续生成摘要</button>}
-          <button className="ghost-btn danger" disabled={job?.running} onClick={() => {
-            if (confirm('删除这张知识库导图？')) remove(map.id)
-          }}>删除导图</button>
-        </div>
-      </header>
+    <section className="knowledge-map" aria-label="思维导图" onKeyDown={event => {
+      if (event.key === 'Escape' && node && !event.defaultPrevented) {
+        event.preventDefault()
+        closeDetails()
+      }
+    }}>
+      {(job?.running || map.nodes.some(hasPendingSummary)) && <div className="map-toolbar">
+        {job?.running ? <span className="map-status" role="status">正在总结 {job.finished}/{job.total}</span>
+          : <button className="ghost-btn" onClick={() => void summarizeMap(map.id)}>继续生成摘要</button>}
+      </div>}
       {job?.error && <p className="knowledge-save-error" role="status">{job.error}</p>}
       <div className="map-area">
         <div className={`map-viewport${dragging ? ' is-dragging' : ''}${spaceHeld ? ' is-space-panning' : ''}`}
           style={{ backgroundPosition: `${view.x}px ${view.y}px` }}
           tabIndex={0} ref={viewport} aria-label="导图画布" onPointerDown={startDrag} onPointerMove={moveDrag}
           onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
-          onFocus={event => { if (event.target !== event.currentTarget) reveal(event.target) }}
+          onFocus={event => { if (event.target !== event.currentTarget && event.target.matches(':focus-visible')) reveal(event.target) }}
           onKeyDown={event => {
             if (event.target !== event.currentTarget) return
             const delta = { ArrowLeft: [56, 0], ArrowRight: [-56, 0], ArrowUp: [0, 56], ArrowDown: [0, -56] }[event.key]
@@ -261,7 +250,7 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           }}>
           <ul className="map-roots" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
             {(children.get(null) ?? []).map(root => <MapBranch key={root.id} node={root}
-              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} show={setSelected} />)}
+              branchesByParent={children} generationNode={job?.running ? job.nodeId : undefined} selected={selected} show={show} />)}
           </ul>
         </div>
         <div className="map-navigation" role="group" aria-label="导图视图">
@@ -272,13 +261,13 @@ function MapCanvas({ map }: { map: KnowledgeMap }) {
           <button aria-label="放大导图" disabled={view.scale >= 2.5} onClick={() => zoomBy(1.25)}><Icon name="plus" size={16} /></button>
         </div>
       </div>
-      {node && <MapDetails key={node.id} map={map} node={node} onClose={() => setSelected(null)} />}
+      {node && <MapDetails key={node.id} map={map} node={node} onClose={closeDetails} show={show} />}
     </section>
   )
 }
 
 export function KnowledgeLibrary() {
-  const { maps, open, current, saveError, setOpen, select } = useLibrary()
+  const { maps, open, current, saveError, setOpen, select, remove } = useLibrary()
   useEffect(()=>{
     const close=()=>setOpen(false)
     window.addEventListener('wujie-close-library',close)
@@ -286,6 +275,8 @@ export function KnowledgeLibrary() {
   },[setOpen])
   const dialog = useRef<HTMLDialogElement>(null)
   const map = maps.find(item => item.id === current)
+  const topics = useRef<HTMLDetailsElement>(null)
+  const running = useMapGeneration(s => current && s.jobs[current]?.running)
 
   useEffect(() => {
     const element = dialog.current
@@ -295,19 +286,39 @@ export function KnowledgeLibrary() {
 
   return (
     <dialog ref={dialog} className="knowledge-dialog" aria-labelledby="knowledge-heading"
-      onCancel={event => { event.preventDefault(); setOpen(false) }}>
+      onCancel={event => {
+        event.preventDefault()
+        const close = event.currentTarget.querySelector<HTMLButtonElement>('.knowledge-section-head > button')
+        if (close) close.click()
+        else setOpen(false)
+      }}>
       <header className="knowledge-header">
         <h2 id="knowledge-heading"><Icon name="library" size={21} />知识库</h2>
-        <button className="ghost-btn" onClick={() => setOpen(false)}>返回画布</button>
+        {map && <details ref={topics} className="topic-picker" onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+        }} onKeyDown={event => {
+          if (event.key === 'Escape' && event.currentTarget.open) {
+            event.preventDefault()
+            event.currentTarget.open = false
+            event.currentTarget.querySelector('summary')?.focus()
+          }
+        }}>
+          <summary title={map.title}><span>{map.title}</span><Icon name="down" size={16} /></summary>
+          <nav className="knowledge-topics" aria-label="对话导图">
+            {maps.map(item => <button key={item.id} aria-current={item.id === current}
+              onClick={() => { select(item.id); topics.current!.open = false }}>
+              <Icon name="branch" size={16} /><span>{item.title}</span>
+            </button>)}
+            <button className="danger" disabled={!!running} onClick={() => {
+              if (confirm('删除这张知识库导图？')) remove(map.id)
+              if (topics.current) topics.current.open = false
+            }}>删除当前导图</button>
+          </nav>
+        </details>}
+        <button className="ghost-btn" onClick={() => setOpen(false)}><Icon name="back" size={16} />返回画布</button>
       </header>
       {saveError && <p className="knowledge-save-error" role="alert">{saveError}</p>}
-      {open && (map ? <div className="knowledge-layout">
-        <nav className="knowledge-topics" aria-label="对话导图">
-          {maps.map(item => <button key={item.id} aria-current={item.id === current ? 'true' : undefined}
-            onClick={() => select(item.id)}><Icon name="branch" size={16} /><span>{item.title}</span></button>)}
-        </nav>
-        <MapCanvas key={map.id} map={map} />
-      </div> : <div className="knowledge-empty">
+      {open && (map ? <MapCanvas key={map.id} map={map} /> : <div className="knowledge-empty">
         <Icon name="branch" size={34} />
         <h3>还没有思维导图</h3>
         <p>打开讲解小窗的「⋯」菜单，选择「创建思维导图并导入知识库」。</p>

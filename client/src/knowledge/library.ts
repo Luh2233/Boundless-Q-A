@@ -8,6 +8,7 @@ export interface KnowledgeNode {
   id: string
   parentId: string | null
   question: string
+  originalQuestion?: string
   parentTitle?: string
   parentContent?: string
   reviewQuestion?: string
@@ -107,6 +108,7 @@ function readNodes(cards: Card[], marks: Record<string, Mark>, previous: Knowled
     const node: KnowledgeNode = {
       id: card.id, parentId: card.parentId,
       question: card.question || (card.sourceMarkId ? '这段文字是什么意思？' : card.sourceText) || card.title,
+      originalQuestion: card.question ?? (card.sourceMarkId ? '' : card.sourceText),
       excerpt: mark?.text ?? (card.sourceMarkId ? card.sourceText : ''),
       parentTitle: parent?.title ?? (sameParent ? old?.parentTitle : undefined),
       parentContent: parent?.content.slice(0, 4500) ?? (sameParent ? old?.parentContent : undefined),
@@ -117,7 +119,8 @@ function readNodes(cards: Card[], marks: Record<string, Mark>, previous: Knowled
     }
     if (old) {
       const unchanged = sameMaterial(old, node)
-      if (unchanged && sameParent && old.parentTitle === node.parentTitle && old.parentContent === node.parentContent) return old
+      if (unchanged && sameParent && old.originalQuestion === node.originalQuestion &&
+          old.parentTitle === node.parentTitle && old.parentContent === node.parentContent) return old
       if (unchanged || old.editedPoints) {
         node.points = old.points
         node.editedPoints = old.editedPoints
